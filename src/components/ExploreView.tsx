@@ -4,19 +4,31 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   ArrowUp,
+  Code2,
+  GitFork,
   History,
   Search,
+  Settings,
   Sparkles,
   X,
 } from 'lucide-react';
-import type { NexusEntity, WorkspaceSnapshot } from '../types/nexus';
+import type {
+  AstTreeNodeSummary,
+  AxisFilterState,
+  DslConfigState,
+  NexusEntity,
+  QueryModalitiesState,
+  VectorMetricMode,
+  WorkspaceSnapshot,
+} from '../types/nexus';
 import { formatShortDate } from '../utils/formatters';
+import { executeCombinedQuery, getEntityAddress } from '../utils/hybridQueryEngine';
 import {
-  filterEntities,
   getAvailableFilters,
   getHorizontalNeighbors,
   getVerticalNeighbors,
 } from '../utils/nexusFilter';
+import { CentralAxisBar } from './visuals/CentralAxisBar';
 
 interface ExploreViewProps {
   workspace: WorkspaceSnapshot;
@@ -25,7 +37,49 @@ interface ExploreViewProps {
   onOpenInAbstractions: (entityId: string) => void;
   onOpenInHistory: (entityId: string) => void;
   onOpenInPromptStudio: (entity: NexusEntity) => void;
+  onOpenGatewayConfig: () => void;
+  axisFilter: AxisFilterState;
+  onChangeAxisFilter: (next: AxisFilterState) => void;
+  dslConfig: DslConfigState;
   loading: boolean;
+}
+
+const HYBRID_PRESETS = [
+  {
+    id: 'retry-ast',
+    label: 'AST Retry + Backoff',
+    queryText: 'backoff exponencial jitter 4xx',
+    codeOrAstInput:
+      'export function nextBackoff(attempt, status) { if (status >= 400 && status < 500) return null; return 400 * (2 ** attempt); }',
+    metaSqlInput: 'TABLE code_artifacts(sql_uuid UUID PK, max_tentativas INT, jitter BOOL)',
+  },
+  {
+    id: 'quanta-sql',
+    label: 'Quanta JSONB + SQL',
+    queryText: 'idempotencia bloqueio distribuido ttl',
+    codeOrAstInput: 'async function acquireGuard(key, ttl) { return store.setNxPx(key, ttl); }',
+    metaSqlInput: 'TABLE quanta(k TEXT PK, v JSONB NOT NULL, ttl_horas INT)',
+  },
+  {
+    id: 'hmac-webhook',
+    label: 'Webhook HMAC + Replay',
+    queryText: 'assinatura webhook replay',
+    codeOrAstInput:
+      'function verifySignature(rawBody, sig, ts) { return timingSafeEqual(hmac(rawBody, ts), sig); }',
+    metaSqlInput: 'TABLE webhook_flows(sql_uuid UUID PK, janela_replay_seg INT)',
+  },
+];
+
+function AstMiniTree({ node, depth = 0 }: { node: AstTreeNodeSummary; depth?: number }) {
+  return (
+    <div style={{ paddingLeft: `${depth * 12}px` }} className="text-[11px] font-mono leading-relaxed">
+      <span className="text-blue-700 dark:text-[#60A5FA]">{node.kind}</span>{' '}
+      <span className="text-slate-700 dark:text-[#DCE4F0]">{node.label}</span>
+      {node.children.slice(0, 4).map((child) => (
+        <AstMiniTree key={child.id} node={child} depth={depth + 1} />
+      ))}
+    </div>
+  );
 }
 
 export function ExploreView({
@@ -35,12 +89,25 @@ export function ExploreView({
   onOpenInAbstractions,
   onOpenInHistory,
   onOpenInPromptStudio,
+  onOpenGatewayConfig,
+  axisFilter,
+  onChangeAxisFilter,
+  dslConfig,
   loading,
 }: ExploreViewProps) {
   const [query, setQuery] = useState('');
   const [projectFilter, setProjectFilter] = useState('all');
-  const [typeFilter, setTypeFilter] = useState('all');
-  const [levelFilter, setLevelFilter] = useState('all');
+  const [hybridExpanded, setHybridExpanded] = useState(true);
+  const [codeOrAstInput, setCodeOrAstInput] = useState(HYBRID_PRESETS[0].codeOrAstInput);
+  const [metaSqlInput, setMetaSqlInput] = useState(HYBRID_PRESETS[0].metaSqlInput);
+  const [vectorMetric, setVectorMetric] = useState<VectorMetricMode>('cosine');
+  const [modalities, setModalities] = useState<QueryModalitiesState>({
+    naturalLanguage: true,
+    staticAst: true,
+    approxAst: true,
+    vectorSimilarity: true,
+    metaSql: true,
+  });
   const [trail, setTrail] = useState<string[]>([]);
 
   const filters = useMemo(
@@ -48,15 +115,45 @@ export function ExploreView({
     [workspace.entities],
   );
 
-  const filtered = useMemo(
+  const projectScopedEntities = useMemo(() => {
+    if (projectFilter === 'all') return workspace.entities;
+    return workspace.entities.filter((e) => e.project === projectFilter);
+  }, [workspace.entities, projectFilter]);
+
+  const hybridExecution = useMemo(
     () =>
-      filterEntities(workspace.entities, {
-        query,
-        project: projectFilter,
-        type: typeFilter,
-        levelId: levelFilter,
-      }),
-    [workspace.entities, query, projectFilter, typeFilter, levelFilter],
+      executeCombinedQuery(
+        projectScopedEntities,
+        {
+          queryText: query,
+          codeOrAstInput,
+          metaSqlInput,
+          modalities,
+          vectorMetric,
+          axisFilter,
+        },
+        dslConfig,
+      ),
+    [
+      projectScopedEntities,
+      query,
+      codeOrAstInput,
+      metaSqlInput,
+      modalities,
+      vectorMetric,
+      axisFilter,
+      dslConfig,
+    ],
+  );
+
+  const filtered = useMemo(
+    () => hybridExecution.results.map((r) => r.entity),
+    [hybridExecution.results],
+  );
+
+  const resultMap = useMemo(
+    () => new Map(hybridExecution.results.map((r) => [r.entity.id, r])),
+    [hybridExecution.results],
   );
 
   const selectedEntity = useMemo(() => {
@@ -65,6 +162,11 @@ export function ExploreView({
     }
     return filtered[0] || null;
   }, [workspace.entities, selectedEntityId, filtered]);
+
+  const selectedAddress = useMemo(
+    () => (selectedEntity ? getEntityAddress(selectedEntity) : null),
+    [selectedEntity],
+  );
 
   const verticalNeighbors = useMemo(() => {
     if (!selectedEntity) return { parents: [], children: [] };
@@ -90,56 +192,63 @@ export function ExploreView({
     onSelectEntity(prevId);
   };
 
-  const hasActiveFilters =
-    query.trim() !== '' ||
-    projectFilter !== 'all' ||
-    typeFilter !== 'all' ||
-    levelFilter !== 'all';
+  const toggleModality = (key: keyof QueryModalitiesState) => {
+    setModalities((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const hasActiveFilters = query.trim() !== '' || projectFilter !== 'all';
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
-          Explorar grafo de conhecimento
+          Explorar grafo &amp; queries combinadas (LN · AST · Vetor · SQL)
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
-          Busque em linguagem natural, aplique filtros estruturais e navegue entre vizinhos e relações.
+          Combine linguagem natural, AST estático/aproximado, busca vetorial e SQL meta-representativo com tráfego endereçado entre bancos.
         </p>
       </div>
 
-      {/* Search & Filters Toolbar */}
-      <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-4 space-y-3">
-        <div className="relative">
-          <label htmlFor="explore-search-input" className="sr-only">
-            Busca em linguagem natural
-          </label>
-          <Search
-            className="w-4 h-4 text-slate-400 dark:text-[#93A4BE] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-            aria-hidden="true"
-          />
-          <input
-            id="explore-search-input"
-            type="search"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Buscar por conceito, arquivo, caminho ou relação (ex: idempotência, retry, webhook)..."
-            className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] pl-10 pr-4 py-2.5 text-sm text-slate-900 dark:text-[#DCE4F0] placeholder:text-slate-400 dark:placeholder:text-[#93A4BE]/70"
-          />
-        </div>
+      {/* Multi-axis Central Lens */}
+      <CentralAxisBar
+        axisFilter={axisFilter}
+        onChangeAxisFilter={onChangeAxisFilter}
+        availableTypes={filters.types}
+        matchedEntityCount={filtered.length}
+        totalEntityCount={workspace.entities.length}
+        compact
+      />
 
-        <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
-          <div>
-            <label
-              htmlFor="filter-project"
-              className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1"
-            >
+      {/* Combined Query Workbench */}
+      <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-4 space-y-4">
+        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
+          <div className="relative flex-1">
+            <label htmlFor="explore-search-input" className="sr-only">
+              Busca em linguagem natural
+            </label>
+            <Search
+              className="w-4 h-4 text-slate-400 dark:text-[#93A4BE] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+              aria-hidden="true"
+            />
+            <input
+              id="explore-search-input"
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Consulta LN (ex: idempotência, retry, webhook, quanta)..."
+              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] pl-10 pr-4 py-2 text-sm text-slate-900 dark:text-[#DCE4F0] placeholder:text-slate-400 dark:placeholder:text-[#93A4BE]/70"
+            />
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label htmlFor="filter-project" className="sr-only">
               Projeto
             </label>
             <select
               id="filter-project"
               value={projectFilter}
               onChange={(e) => setProjectFilter(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1.5 text-xs text-slate-900 dark:text-[#DCE4F0]"
+              className="rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-2 text-xs text-slate-900 dark:text-[#DCE4F0]"
             >
               <option value="all">Todos os projetos</option>
               {filters.projects.map((p) => (
@@ -148,73 +257,204 @@ export function ExploreView({
                 </option>
               ))}
             </select>
-          </div>
 
-          <div>
-            <label
-              htmlFor="filter-type"
-              className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1"
+            <button
+              type="button"
+              onClick={() => setHybridExpanded((v) => !v)}
+              aria-expanded={hybridExpanded}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#172236] px-3 py-2 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] whitespace-nowrap"
             >
-              Tipo
-            </label>
-            <select
-              id="filter-type"
-              value={typeFilter}
-              onChange={(e) => setTypeFilter(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1.5 text-xs text-slate-900 dark:text-[#DCE4F0]"
-            >
-              <option value="all">Todos os tipos</option>
-              {filters.types.map((t) => (
-                <option key={t} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </div>
+              <Code2 className="w-3.5 h-3.5 text-blue-700 dark:text-[#60A5FA]" aria-hidden="true" />
+              <span>{hybridExpanded ? 'Recolher bancada AST/SQL' : 'Abrir bancada AST/SQL'}</span>
+            </button>
 
-          <div>
-            <label
-              htmlFor="filter-level"
-              className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1"
-            >
-              Nível de abstração
-            </label>
-            <select
-              id="filter-level"
-              value={levelFilter}
-              onChange={(e) => setLevelFilter(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1.5 text-xs text-slate-900 dark:text-[#DCE4F0]"
-            >
-              <option value="all">Todos os níveis</option>
-              {filters.levels.map((lvl) => (
-                <option key={lvl.id} value={lvl.id}>
-                  {lvl.label}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="flex items-center justify-between sm:justify-end gap-3">
-            <span className="text-xs text-slate-500 dark:text-[#93A4BE] tabular-nums">
-              {filtered.length} resultado{filtered.length === 1 ? '' : 's'}
-            </span>
             {hasActiveFilters && (
               <button
                 type="button"
                 onClick={() => {
                   setQuery('');
                   setProjectFilter('all');
-                  setTypeFilter('all');
-                  setLevelFilter('all');
                 }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-[#DCE4F0] hover:text-slate-900 underline"
+                className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-[#DCE4F0] underline"
               >
                 <X className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Limpar filtros</span>
+                <span>Limpar</span>
               </button>
             )}
           </div>
         </div>
+
+        {/* Modality Toggle Strip + Metric Selector */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-[#26334D] pt-3">
+          <div className="flex flex-wrap items-center gap-1.5 text-xs">
+            {(
+              [
+                ['naturalLanguage', 'LN'],
+                ['staticAst', 'AST Estático'],
+                ['approxAst', 'AST Aproximado'],
+                ['vectorSimilarity', 'Vetorial'],
+                ['metaSql', 'SQL Meta-Rep'],
+              ] as const
+            ).map(([key, label]) => {
+              const active = modalities[key];
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() => toggleModality(key)}
+                  aria-pressed={active}
+                  className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                    active
+                      ? 'border-blue-600 bg-blue-50 dark:bg-[#172236] text-blue-900 dark:text-[#60A5FA]'
+                      : 'border-slate-300 dark:border-[#26334D] text-slate-500 dark:text-[#93A4BE]'
+                  }`}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="flex items-center gap-2 text-xs">
+            <label htmlFor="explore-vector-metric" className="text-slate-600 dark:text-[#93A4BE]">
+              Métrica vetorial:
+            </label>
+            <select
+              id="explore-vector-metric"
+              value={vectorMetric}
+              onChange={(e) => setVectorMetric(e.target.value as VectorMetricMode)}
+              className="rounded-md border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2 py-1 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
+            >
+              <option value="cosine">Cosine (R^n)</option>
+              <option value="hamiltonian">Estresse H_ust</option>
+              <option value="poincare">Raio Poincaré B^k</option>
+            </select>
+          </div>
+        </div>
+
+        {hybridExpanded && (
+          <div className="space-y-4 border-t border-slate-100 dark:border-[#26334D] pt-3">
+            <div className="flex flex-wrap items-center gap-2 text-xs">
+              <span className="text-slate-500 dark:text-[#93A4BE]">Exemplos combinados:</span>
+              {HYBRID_PRESETS.map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => {
+                    setQuery(p.queryText);
+                    setCodeOrAstInput(p.codeOrAstInput);
+                    setMetaSqlInput(p.metaSqlInput);
+                  }}
+                  className="rounded border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2 py-1 font-mono text-[11px] text-slate-700 dark:text-[#DCE4F0] hover:bg-slate-100 dark:hover:bg-[#172236]"
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              <div>
+                <label
+                  htmlFor="explore-ast-input"
+                  className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1"
+                >
+                  AST Estático (JS/TS via Acorn ou SQL/Quanta) &amp; AST Aproximado
+                </label>
+                <textarea
+                  id="explore-ast-input"
+                  rows={3}
+                  value={codeOrAstInput}
+                  onChange={(e) => setCodeOrAstInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-2.5 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="explore-metasql-input"
+                  className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1"
+                >
+                  SQL Meta-Representativo (estrutura relacional + corpo)
+                </label>
+                <textarea
+                  id="explore-metasql-input"
+                  rows={3}
+                  value={metaSqlInput}
+                  onChange={(e) => setMetaSqlInput(e.target.value)}
+                  className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-2.5 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
+                />
+              </div>
+            </div>
+
+            {/* Extracted AST + Addressed Routing + DSL Suggestion */}
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+              <div className="lg:col-span-5 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-900 dark:text-[#DCE4F0]">
+                    AST extraído ({hybridExecution.extractedAst?.language || 'vazio'})
+                  </span>
+                  {hybridExecution.extractedAst && (
+                    <span className="font-mono text-[11px] text-emerald-700 dark:text-[#34D399]">
+                      depth={hybridExecution.extractedAst.treeDepth} · {hybridExecution.approxAstPattern}
+                    </span>
+                  )}
+                </div>
+                {hybridExecution.extractedAst ? (
+                  <div className="max-h-32 overflow-y-auto">
+                    <AstMiniTree node={hybridExecution.extractedAst.astTree} />
+                  </div>
+                ) : (
+                  <p className="text-xs text-slate-500 dark:text-[#93A4BE]">
+                    Informe um trecho JS/TS ou SQL para visualizar a árvore sintática.
+                  </p>
+                )}
+              </div>
+
+              <div className="lg:col-span-7 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-2.5">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-[#DCE4F0]">
+                  <GitFork className="w-3.5 h-3.5 text-blue-700 dark:text-[#60A5FA]" aria-hidden="true" />
+                  <span>Tráfego endereçado (Vetorial ↔ Bijeção ADR-027 ↔ SQL ↔ AST)</span>
+                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                  {hybridExecution.addressedHops.map((hop) => (
+                    <div
+                      key={hop.stage}
+                      className="rounded border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] px-2.5 py-2 text-[11px]"
+                    >
+                      <div className="font-semibold text-slate-900 dark:text-[#DCE4F0]">
+                        {hop.stage}
+                      </div>
+                      <div className="font-mono text-blue-700 dark:text-[#60A5FA] truncate mt-0.5">
+                        {hop.addressedIds.join(', ') || '—'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            {hybridExecution.suggestedDsl && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-50/60 dark:bg-[#172236] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="text-[11px] font-semibold text-emerald-800 dark:text-[#34D399]">
+                    Meta-linguagem DSL sugerida ({dslConfig.dialect})
+                  </div>
+                  <code className="block font-mono text-xs text-slate-900 dark:text-[#DCE4F0] break-all mt-0.5">
+                    {hybridExecution.suggestedDsl}
+                  </code>
+                </div>
+                <button
+                  type="button"
+                  onClick={onOpenGatewayConfig}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] whitespace-nowrap shrink-0"
+                >
+                  <Settings className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Configurar DSL</span>
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Results & Detail Split */}
@@ -223,8 +463,11 @@ export function ExploreView({
           aria-label="Resultados da busca"
           className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] overflow-hidden"
         >
-          <div className="border-b border-slate-200 dark:border-[#26334D] px-4 py-3 text-xs font-semibold text-slate-700 dark:text-[#DCE4F0]">
-            Entidades correspondentes
+          <div className="border-b border-slate-200 dark:border-[#26334D] px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#DCE4F0]">
+            <span>Entidades ranqueadas</span>
+            <span className="font-mono tabular-nums text-slate-500 dark:text-[#93A4BE]">
+              {filtered.length} resultado{filtered.length === 1 ? '' : 's'}
+            </span>
           </div>
           {loading && workspace.entities.length === 0 ? (
             <div className="p-6 text-sm text-slate-500 dark:text-[#93A4BE]">
@@ -236,15 +479,14 @@ export function ExploreView({
                 Nenhuma entidade encontrada
               </p>
               <p className="text-xs">
-                {workspace.entities.length === 0
-                  ? 'Nenhuma entidade disponível no modo atual. Verifique a conexão ou o mapeamento de tools no adaptador.'
-                  : 'Ajuste os termos de busca ou limpe os filtros aplicados.'}
+                Ajuste a lente multi-eixo ou os termos de consulta combinada.
               </p>
             </div>
           ) : (
             <ul className="divide-y divide-slate-100 dark:divide-[#26334D] max-h-[620px] overflow-y-auto">
               {filtered.map((entity) => {
                 const isSelected = selectedEntity?.id === entity.id;
+                const scoreItem = resultMap.get(entity.id);
                 return (
                   <li key={entity.id}>
                     <button
@@ -264,23 +506,27 @@ export function ExploreView({
                         <span className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
                           {entity.name}
                         </span>
-                        <span className="text-xs text-slate-500 dark:text-[#93A4BE] tabular-nums shrink-0">
-                          {entity.relations.length} rel.
+                        <span className="text-xs font-mono text-blue-700 dark:text-[#60A5FA] tabular-nums shrink-0">
+                          {scoreItem ? `${(scoreItem.totalScore * 100).toFixed(0)}%` : `${entity.relations.length} rel.`}
                         </span>
                       </div>
                       <div className="mt-0.5 text-xs font-mono text-slate-600 dark:text-[#93A4BE] truncate">
                         {entity.path}
                       </div>
-                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-[#93A4BE]">
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-[#93A4BE]">
+                        <span>{scoreItem?.address.tier}</span>
+                        <span aria-hidden="true">·</span>
                         <span>{entity.levelId}</span>
                         <span aria-hidden="true">·</span>
                         <span>{entity.project}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{entity.type}</span>
-                        <span aria-hidden="true">·</span>
-                        <span className="tabular-nums">
-                          {formatShortDate(entity.updatedAt)}
-                        </span>
+                        {scoreItem && scoreItem.matchedSignals.length > 0 && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-mono text-emerald-700 dark:text-[#34D399]">
+                              {scoreItem.matchedSignals.slice(0, 2).join(', ')}
+                            </span>
+                          </>
+                        )}
                       </div>
                     </button>
                   </li>
@@ -297,7 +543,7 @@ export function ExploreView({
         >
           {!selectedEntity ? (
             <div className="p-8 text-center text-sm text-slate-600 dark:text-[#93A4BE]">
-              Selecione uma entidade na lista ao lado para inspecionar atributos e navegar pelas relações.
+              Selecione uma entidade na lista ao lado para inspecionar atributos, bijeção SQL↔Vetorial e vizinhos.
             </div>
           ) : (
             <div className="p-6 space-y-6">
@@ -318,10 +564,12 @@ export function ExploreView({
                     <span>{selectedEntity.levelLabel}</span>
                     <span aria-hidden="true">·</span>
                     <span>{selectedEntity.project}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>
-                      {selectedEntity.sourceOrigin === 'demo' ? 'Dado demo' : 'Dado real'}
-                    </span>
+                    {selectedAddress && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="font-mono">{selectedAddress.tier}</span>
+                      </>
+                    )}
                   </div>
                   <h2 className="mt-1.5 text-xl font-bold text-slate-900 dark:text-[#DCE4F0]">
                     {selectedEntity.name}
@@ -330,6 +578,18 @@ export function ExploreView({
                     {selectedEntity.path}
                   </div>
                 </div>
+
+                {selectedAddress && (
+                  <div className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-1 text-xs font-mono">
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 dark:text-[#DCE4F0]">
+                      <span>SQL UUID: {selectedAddress.sqlUuid}</span>
+                      <span>PointID: {selectedAddress.vectorPointId}</span>
+                    </div>
+                    <div className="text-slate-600 dark:text-[#93A4BE] break-all">
+                      Meta-SQL: {selectedAddress.metaSqlSchema}
+                    </div>
+                  </div>
+                )}
 
                 <div className="flex flex-wrap gap-2">
                   <button
