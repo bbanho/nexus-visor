@@ -1,22 +1,46 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --font-display: "Barlow Condensed", "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Archivo", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
+    letter-spacing: 0.025em;
+    word-spacing: 0.07em;
+    line-height: 1.65;
   }
 
   h1, h2, h3, h4, .font-display {
     font-family: var(--font-display);
+    letter-spacing: 0.03em;
+    text-wrap: balance;
+  }
+
+  code, pre, .font-mono {
+    font-family: var(--font-mono);
+    letter-spacing: 0.04em;
   }
 
   .tabular-nums {
     font-variant-numeric: tabular-nums;
+  }
+
+  /* Keratoconus 45-degree reading relief mode: widens glyph separation cleanly */
+  html.reading-relief {
+    letter-spacing: 0.055em;
+    word-spacing: 0.14em;
+    line-height: 1.82;
+  }
+
+  html.reading-relief code,
+  html.reading-relief pre,
+  html.reading-relief .font-mono {
+    letter-spacing: 0.065em;
   }
 }
 

@@ -3,12 +3,15 @@ import {
   Activity,
   AlertTriangle,
   Compass,
+  Eye,
   GitCompare,
   Layers,
   Lightbulb,
   Menu,
+  Moon,
   Server,
   Sparkles,
+  Sun,
   X,
 } from 'lucide-react';
 import { AbstractionsView } from './components/AbstractionsView';
@@ -19,25 +22,34 @@ import { InsightsView } from './components/InsightsView';
 import { OverviewView } from './components/OverviewView';
 import { PromptStudioView } from './components/PromptStudioView';
 import { StatusIndicator } from './components/StatusIndicator';
+import { DEMO_CHUNKS, DEMO_TEMPORAL_TRACES } from './data/nvisorDomainData';
 import {
   executeMcpToolCall,
   fetchGatewayStatus,
+  fetchNvisorState,
   getDemoWorkspaceSnapshot,
   loadLiveWorkspaceSnapshot,
   runPromptStudioThroughGateway,
+  saveNvisorState,
   updateGatewayConfig,
 } from './services/nexusClient';
 import type {
+  ChunkStatus,
   DataSourceMode,
   GatewayStatusInfo,
+  IntermediateCommitProposal,
   McpToolDefinition,
   McpTransport,
   NexusEntity,
+  NvisorDepthMode,
+  NvisorThemeMode,
+  PersistedNvisorState,
   PromptStudioRecord,
   PromptStudioRequest,
   ToolBindings,
   WorkspaceSnapshot,
 } from './types/nexus';
+import { mergePersistedNvisorState } from './utils/causalEngine';
 
 type NavTab =
   | 'overview'
@@ -59,6 +71,12 @@ const NAV_ITEMS: {
   { id: 'history', label: 'Histórico', shortTitle: 'Histórico e evolução', icon: GitCompare },
   { id: 'insights', label: 'Insights', shortTitle: 'Insights', icon: Lightbulb },
   { id: 'prompt-studio', label: 'Prompt Studio', shortTitle: 'Prompt Studio', icon: Sparkles },
+];
+
+const DEPTH_OPTIONS: { id: NvisorDepthMode; label: string; shortLabel: string }[] = [
+  { id: 'simple', label: 'Simples', shortLabel: 'Simples' },
+  { id: 'layers', label: 'Camadas (T1–T4)', shortLabel: 'Camadas' },
+  { id: 'topology', label: 'Rigor Topológico', shortLabel: 'Topológico' },
 ];
 
 const INITIAL_GATEWAY_STATUS: GatewayStatusInfo = {
@@ -85,6 +103,21 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [pollingEnabled, setPollingEnabled] = useState(false);
 
+  // nvisor progressive depth, ergonomics, and chunk persistence
+  const [depth, setDepth] = useState<NvisorDepthMode>('simple');
+  const [theme, setTheme] = useState<NvisorThemeMode>('dark');
+  const [readingRelief, setReadingRelief] = useState<boolean>(false);
+  const [chunkStatuses, setChunkStatuses] = useState<Record<string, ChunkStatus>>(
+    () => mergePersistedNvisorState(DEMO_CHUNKS, null).chunkStatuses,
+  );
+  const [appliedProposals, setAppliedProposals] = useState<
+    Record<string, IntermediateCommitProposal>
+  >({});
+  const [selectedTraceId, setSelectedTraceId] = useState<string>(
+    DEMO_TEMPORAL_TRACES[0]?.id || '',
+  );
+  const [savingState, setSavingState] = useState(false);
+
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(
     () => workspace.entities[0]?.id || null,
   );
@@ -96,6 +129,116 @@ export default function App() {
   const [saveConfigError, setSaveConfigError] = useState<string | null>(null);
 
   const abortRef = useRef<AbortController | null>(null);
+  const hasUserMutatedStateRef = useRef(false);
+
+  // Sync dark mode and keratoconus 45-degree reading relief on <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.classList.toggle('dark', theme === 'dark');
+    root.classList.toggle('reading-relief', readingRelief);
+  }, [theme, readingRelief]);
+
+  // Hydrate persisted nvisor preferences, chunk markings, and MNC proposals
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchNvisorState(controller.signal)
+      .then((persisted) => {
+        if (controller.signal.aborted || hasUserMutatedStateRef.current) return;
+        setDepth(persisted.depth);
+        setTheme(persisted.theme);
+        setReadingRelief(Boolean(persisted.readingRelief));
+        const merged = mergePersistedNvisorState(DEMO_CHUNKS, persisted);
+        setChunkStatuses(merged.chunkStatuses);
+        setAppliedProposals(merged.appliedProposals);
+      })
+      .catch(() => {
+        // Keep safe local defaults if state endpoint is transiently unreachable
+      });
+    return () => controller.abort();
+  }, []);
+
+  const persistStatePatch = useCallback(
+    async (patch: Partial<PersistedNvisorState>) => {
+      hasUserMutatedStateRef.current = true;
+      setSavingState(true);
+      try {
+        await saveNvisorState(patch);
+      } catch {
+        // Non-blocking persistence error: optimistic UI remains intact
+      } finally {
+        setSavingState(false);
+      }
+    },
+    [],
+  );
+
+  const handleDepthChange = (nextDepth: NvisorDepthMode) => {
+    setDepth(nextDepth);
+    void persistStatePatch({ depth: nextDepth });
+  };
+
+  const handleToggleTheme = () => {
+    const nextTheme: NvisorThemeMode = theme === 'dark' ? 'light' : 'dark';
+    setTheme(nextTheme);
+    void persistStatePatch({ theme: nextTheme });
+  };
+
+  const handleToggleReadingRelief = () => {
+    const nextRelief = !readingRelief;
+    setReadingRelief(nextRelief);
+    void persistStatePatch({ readingRelief: nextRelief });
+  };
+
+  const handleChangeChunkStatus = (chunkId: string, nextStatus: ChunkStatus) => {
+    setChunkStatuses((prev) => {
+      const updated = { ...prev, [chunkId]: nextStatus };
+      void persistStatePatch({ chunkStatuses: updated });
+      return updated;
+    });
+  };
+
+  const handleApplyProposal = (
+    traceId: string,
+    proposal: IntermediateCommitProposal,
+  ) => {
+    const stamped: IntermediateCommitProposal = {
+      ...proposal,
+      appliedAt: new Date().toISOString(),
+    };
+    setAppliedProposals((prev) => {
+      const nextApplied = { ...prev, [traceId]: stamped };
+      void persistStatePatch({ appliedProposals: nextApplied });
+      return nextApplied;
+    });
+    setWorkspace((prev) => ({
+      ...prev,
+      events: [
+        {
+          id: `evt-mnc-${Date.now()}`,
+          timestamp: new Date().toISOString(),
+          type: 'insight',
+          title: `Commit MNC aplicado: ${stamped.id}`,
+          status: 'success',
+          summary: `${stamped.preservedChunkCount} chunk(s) preservados; ${stamped.contaminatedAvoidedCount} retrabalho(s) evitados.`,
+        },
+        ...prev.events,
+      ],
+    }));
+  };
+
+  const handleMitigateChunk = (chunkId: string) => {
+    handleChangeChunkStatus(chunkId, 'mitigated');
+  };
+
+  const handleInspectCulpritInTimeline = (chunkId: string) => {
+    const matchingTrace = DEMO_TEMPORAL_TRACES.find(
+      (t) => t.culpritChunkId === chunkId || t.affectedChunkIds.includes(chunkId),
+    );
+    if (matchingTrace) {
+      setSelectedTraceId(matchingTrace.id);
+    }
+    setActiveTab('history');
+  };
 
   const refreshWorkspace = useCallback(
     async (targetMode: DataSourceMode, statusOverride?: GatewayStatusInfo) => {
@@ -106,7 +249,6 @@ export default function App() {
       if (targetMode === 'demo') {
         setWorkspace((prev) => {
           const base = getDemoWorkspaceSnapshot();
-          // Preserve user-triggered session events in demo mode if any
           const sessionEvents = prev.mode === 'demo' ? prev.events : [];
           const mergedMap = new Map(base.events.map((e) => [e.id, e]));
           for (const ev of sessionEvents) {
@@ -358,16 +500,16 @@ export default function App() {
   const currentNavItem = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
 
   return (
-    <div className="min-h-screen bg-slate-50 text-slate-900 flex flex-col">
+    <div className="min-h-screen bg-slate-50 dark:bg-[#0B111E] text-slate-900 dark:text-[#DCE4F0] flex flex-col transition-colors">
       {/* Top Bar Contract: 3 clean zones separated by gap-8 */}
-      <header className="sticky top-0 z-30 h-14 border-b border-slate-200 bg-white px-4 lg:px-6 flex items-center justify-between gap-8">
+      <header className="sticky top-0 z-30 h-14 border-b border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] px-4 lg:px-6 flex items-center justify-between gap-8">
         <div className="flex items-center gap-3 shrink-0">
           <button
             type="button"
             onClick={() => setMobileNavOpen((v) => !v)}
             aria-label={mobileNavOpen ? 'Fechar menu' : 'Abrir menu de navegação'}
             aria-expanded={mobileNavOpen}
-            className="lg:hidden rounded-lg p-1.5 text-slate-700 hover:bg-slate-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            className="lg:hidden rounded-lg p-1.5 text-slate-700 dark:text-[#DCE4F0] hover:bg-slate-100 dark:hover:bg-[#172236] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
           >
             {mobileNavOpen ? <X className="w-5 h-5" /> : <Menu className="w-5 h-5" />}
           </button>
@@ -377,16 +519,20 @@ export default function App() {
               e.preventDefault();
               setActiveTab('overview');
             }}
-            className="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded"
+            aria-label="nvisor — nexus-visor"
+            className="inline-flex items-baseline gap-2 font-display text-xl font-bold tracking-wide text-slate-900 dark:text-[#DCE4F0] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 rounded"
           >
-            NEXUS Explorer
+            <span>nvisor</span>
+            <span className="hidden sm:inline text-xs font-mono font-normal text-slate-500 dark:text-[#93A4BE]">
+              nexus-visor
+            </span>
           </a>
         </div>
 
-        <div className="hidden md:flex items-center gap-2 text-xs text-slate-600 whitespace-nowrap shrink-0">
+        <div className="hidden md:flex items-center gap-2 text-xs text-slate-600 dark:text-[#93A4BE] whitespace-nowrap shrink-0">
           <span>Workspace</span>
           <span aria-hidden="true">/</span>
-          <span className="font-medium text-slate-900">
+          <span className="font-medium text-slate-900 dark:text-[#DCE4F0]">
             {currentNavItem.shortTitle}
           </span>
         </div>
@@ -396,7 +542,7 @@ export default function App() {
             type="button"
             onClick={() => setConfigModalOpen(true)}
             aria-label="Configurar Gateway"
-            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 px-3 sm:px-3.5 py-2 text-xs font-medium text-white hover:bg-slate-800 whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            className="inline-flex items-center gap-2 rounded-lg bg-slate-900 dark:bg-[#172236] dark:border dark:border-[#26334D] px-3 sm:px-3.5 py-2 text-xs font-medium text-white dark:text-[#DCE4F0] hover:bg-slate-800 dark:hover:bg-[#1E2C47] whitespace-nowrap shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
           >
             <Server className="w-3.5 h-3.5" aria-hidden="true" />
             <span className="hidden sm:inline">Configurar Gateway</span>
@@ -405,22 +551,93 @@ export default function App() {
         </div>
       </header>
 
+      {/* Workspace Control Strip: Progressive Depth + Ergonomics (45° Keratoconus & Dark Mode) */}
+      <div className="border-b border-slate-200 dark:border-[#26334D] bg-slate-100/80 dark:bg-[#121A2B]/90 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="font-semibold text-slate-700 dark:text-[#93A4BE] mr-1">
+            Profundidade:
+          </span>
+          <div
+            role="group"
+            aria-label="Profundidade de visualização"
+            className="inline-flex rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] p-0.5"
+          >
+            {DEPTH_OPTIONS.map((opt) => {
+              const active = depth === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => handleDepthChange(opt.id)}
+                  aria-pressed={active}
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+                    active
+                      ? 'bg-slate-900 text-white dark:bg-[#60A5FA]/20 dark:text-[#DCE4F0] dark:border dark:border-[#60A5FA]/50'
+                      : 'text-slate-600 dark:text-[#93A4BE] hover:text-slate-900 dark:hover:text-[#DCE4F0]'
+                  }`}
+                >
+                  <span className="hidden sm:inline">{opt.label}</span>
+                  <span className="sm:hidden">{opt.shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleToggleReadingRelief}
+            aria-pressed={readingRelief}
+            title="Amplia espaçamento de caracteres e entrelinhas para conforto visual (ceratocone 45°)"
+            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
+              readingRelief
+                ? 'border-emerald-500/60 bg-emerald-50 text-emerald-900 dark:bg-emerald-950/50 dark:text-[#6EE7B7]'
+                : 'border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] text-slate-700 dark:text-[#93A4BE] hover:text-slate-900 dark:hover:text-[#DCE4F0]'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+            <span>Alívio 45°</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleTheme}
+            aria-pressed={theme === 'dark'}
+            aria-label={theme === 'dark' ? 'Alternar para modo claro' : 'Alternar para modo escuro'}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-[#DCE4F0] hover:bg-slate-50 dark:hover:bg-[#172236] whitespace-nowrap"
+          >
+            {theme === 'dark' ? (
+              <>
+                <Sun className="w-3.5 h-3.5 text-[#FBBF24]" aria-hidden="true" />
+                <span>Claro</span>
+              </>
+            ) : (
+              <>
+                <Moon className="w-3.5 h-3.5 text-slate-700" aria-hidden="true" />
+                <span>Escuro</span>
+              </>
+            )}
+          </button>
+        </div>
+      </div>
+
       {/* Explicit Mode / Honesty Banner */}
       {mode === 'demo' ? (
         <div
           role="status"
-          className="border-b border-amber-200 bg-amber-50 px-4 lg:px-6 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-amber-950"
+          className="border-b border-amber-200 dark:border-[#26334D] bg-amber-50 dark:bg-[#172236]/80 px-4 lg:px-6 py-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 text-xs text-amber-950 dark:text-[#DCE4F0]"
         >
           <div className="flex items-center gap-2">
-            <AlertTriangle className="w-4 h-4 text-amber-700 shrink-0" aria-hidden="true" />
+            <AlertTriangle className="w-4 h-4 text-amber-700 dark:text-[#FBBF24] shrink-0" aria-hidden="true" />
             <span>
-              <strong>Modo Demonstração ativo:</strong> exibindo catálogo simulado do NEXUS. Nenhum gateway-MCP real está conectado.
+              <strong>Modo Demonstração ativo:</strong> exibindo catálogo e chunks do NEXUS. Nenhum gateway-MCP real está conectado.
             </span>
           </div>
           <button
             type="button"
             onClick={() => setConfigModalOpen(true)}
-            className="font-semibold text-amber-900 underline hover:text-amber-950 text-left sm:text-right whitespace-nowrap shrink-0"
+            className="font-semibold text-amber-900 dark:text-[#60A5FA] underline hover:text-amber-950 dark:hover:text-[#DCE4F0] text-left sm:text-right whitespace-nowrap shrink-0"
           >
             Conectar gateway real →
           </button>
@@ -428,20 +645,20 @@ export default function App() {
       ) : (
         <div
           role="status"
-          className="border-b border-slate-200 bg-white px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700"
+          className="border-b border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-700 dark:text-[#DCE4F0]"
         >
           <div className="flex items-center gap-3">
             <StatusIndicator
               mode={workspace.mode}
               connectionState={workspace.connectionState}
             />
-            <span aria-hidden="true" className="text-slate-300">·</span>
+            <span aria-hidden="true" className="text-slate-300 dark:text-[#26334D]">·</span>
             <span>{workspace.transportNotice}</span>
           </div>
           <button
             type="button"
             onClick={() => handleModeChange('demo')}
-            className="font-medium text-slate-700 underline hover:text-slate-900 whitespace-nowrap shrink-0"
+            className="font-medium text-slate-700 dark:text-[#60A5FA] underline hover:text-slate-900 dark:hover:text-[#DCE4F0] whitespace-nowrap shrink-0"
           >
             Voltar para Modo Demonstração
           </button>
@@ -454,7 +671,7 @@ export default function App() {
           aria-label="Navegação principal"
           className={`${
             mobileNavOpen ? 'fixed inset-y-14 left-0 z-40 block w-64 shadow-xl' : 'hidden'
-          } lg:static lg:block lg:w-60 shrink-0 border-r border-slate-200 bg-white`}
+          } lg:static lg:block lg:w-60 shrink-0 border-r border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B]`}
         >
           <nav className="p-3 space-y-1">
             {NAV_ITEMS.map((item) => {
@@ -471,13 +688,13 @@ export default function App() {
                   aria-current={isActive ? 'page' : undefined}
                   className={`w-full flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium transition-colors whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
                     isActive
-                      ? 'bg-blue-50 text-blue-800'
-                      : 'text-slate-700 hover:bg-slate-100 hover:text-slate-900'
+                      ? 'bg-blue-50 text-blue-800 dark:bg-[#172236] dark:text-[#DCE4F0] dark:border dark:border-[#60A5FA]/40'
+                      : 'text-slate-700 dark:text-[#93A4BE] hover:bg-slate-100 dark:hover:bg-[#172236]/70 hover:text-slate-900 dark:hover:text-[#DCE4F0]'
                   }`}
                 >
                   <Icon
                     className={`w-4 h-4 shrink-0 ${
-                      isActive ? 'text-blue-700' : 'text-slate-500'
+                      isActive ? 'text-blue-700 dark:text-[#60A5FA]' : 'text-slate-500 dark:text-[#93A4BE]'
                     }`}
                     aria-hidden="true"
                   />
@@ -487,17 +704,17 @@ export default function App() {
             })}
           </nav>
 
-          <div className="mx-3 mt-4 rounded-lg border border-slate-200 bg-slate-50 p-3 space-y-2">
-            <div className="text-xs font-semibold text-slate-800">
+          <div className="mx-3 mt-4 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-2">
+            <div className="text-xs font-semibold text-slate-800 dark:text-[#DCE4F0]">
               Estado do adaptador
             </div>
             <StatusIndicator
               mode={workspace.mode}
               connectionState={workspace.connectionState}
             />
-            <div className="text-xs text-slate-600">
+            <div className="text-xs text-slate-600 dark:text-[#93A4BE]">
               {mode === 'demo'
-                ? 'Dados fictícios para validação de fluxo.'
+                ? 'Dados estruturais + chunks salvos localmente.'
                 : gatewayStatus.configured
                   ? `Endpoint: ${gatewayStatus.gatewayUrl}`
                   : 'Configure o endpoint para operar em tempo real.'}
@@ -514,6 +731,12 @@ export default function App() {
                 gatewayStatus={gatewayStatus}
                 loading={loading}
                 pollingEnabled={pollingEnabled}
+                depth={depth}
+                chunks={DEMO_CHUNKS}
+                chunkStatuses={chunkStatuses}
+                savingState={savingState}
+                onChangeChunkStatus={handleChangeChunkStatus}
+                onInspectCulpritInTimeline={handleInspectCulpritInTimeline}
                 onTogglePolling={() => setPollingEnabled((v) => !v)}
                 onRefresh={() => void refreshWorkspace(mode)}
                 onOpenConfig={() => setConfigModalOpen(true)}
@@ -547,6 +770,7 @@ export default function App() {
             {activeTab === 'abstractions' && (
               <AbstractionsView
                 workspace={workspace}
+                depth={depth}
                 selectedEntityId={selectedEntityId}
                 onSelectEntity={setSelectedEntityId}
                 onOpenInExplore={openEntityInExplore}
@@ -558,12 +782,20 @@ export default function App() {
                 workspace={workspace}
                 selectedEntityId={selectedEntityId}
                 onSelectEntity={setSelectedEntityId}
+                traces={DEMO_TEMPORAL_TRACES}
+                selectedTraceId={selectedTraceId}
+                onSelectTraceId={setSelectedTraceId}
+                chunkStatuses={chunkStatuses}
+                appliedProposals={appliedProposals}
+                onApplyProposal={handleApplyProposal}
+                onMitigateChunk={handleMitigateChunk}
               />
             )}
 
             {activeTab === 'insights' && (
               <InsightsView
                 workspace={workspace}
+                depth={depth}
                 onOpenEntity={openEntityInExplore}
               />
             )}

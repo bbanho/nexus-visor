@@ -15,6 +15,7 @@ import type {
   NexusEvent,
   NexusInsight,
   NexusVersionSnapshot,
+  PersistedNvisorState,
   PromptPipelineStep,
   PromptSourceRef,
   PromptStudioRecord,
@@ -35,6 +36,63 @@ export interface McpRpcResult {
     result?: unknown;
     error?: { code?: number; message?: string; data?: unknown };
   };
+}
+
+export async function fetchNvisorState(
+  signal?: AbortSignal,
+): Promise<PersistedNvisorState> {
+  const response = await fetch('/api/nvisor/state', { signal });
+  if (!response.ok) {
+    throw new Error(`Falha ao carregar progresso salvo (${response.status}).`);
+  }
+  return response.json();
+}
+
+export async function saveNvisorState(
+  patch: Partial<PersistedNvisorState>,
+  signal?: AbortSignal,
+): Promise<PersistedNvisorState> {
+  const response = await fetch('/api/nvisor/state', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(patch),
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`Falha ao salvar progresso do nvisor (${response.status}).`);
+  }
+  return response.json();
+}
+
+export async function requestGeminiMncRefinement(params: {
+  traceTitle: string;
+  symptom: string;
+  culpritChunkId: string;
+  patchBefore: string;
+  baseProposal: string;
+}): Promise<{
+  ok: boolean;
+  model?: string;
+  summary?: string;
+  patchAfter?: string;
+  rationale?: string;
+  errorCode?: string;
+  message?: string;
+}> {
+  const response = await fetch('/api/nexus/suggest-intervention', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  const data = await response.json();
+  if (!response.ok || !data.ok) {
+    return {
+      ok: false,
+      errorCode: data.errorCode || `HTTP_${response.status}`,
+      message: data.message || 'Não foi possível refinar via Gemini no servidor.',
+    };
+  }
+  return data;
 }
 
 export async function fetchGatewayStatus(
