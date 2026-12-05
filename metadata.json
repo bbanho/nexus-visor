@@ -1,0 +1,6 @@
+{
+  "name": "NEXUS Explorer",
+  "description": "Interface em tempo real para explorar operações, abstrações, histórico, insights e Prompt Studio do NEXUS via gateway-MCP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}

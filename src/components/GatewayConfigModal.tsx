@@ -1,0 +1,293 @@
+import { useEffect, useState } from 'react';
+import { Lock, Server, X } from 'lucide-react';
+import type {
+  DataSourceMode,
+  GatewayStatusInfo,
+  McpToolDefinition,
+  McpTransport,
+  ToolBindings,
+} from '../types/nexus';
+
+interface GatewayConfigModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  mode: DataSourceMode;
+  onModeChange: (mode: DataSourceMode) => void;
+  gatewayStatus: GatewayStatusInfo;
+  discoveredTools: McpToolDefinition[];
+  onSaveConfig: (config: {
+    gatewayUrl: string;
+    transport: McpTransport;
+    pollingIntervalMs: number;
+    toolBindings: ToolBindings;
+  }) => Promise<void>;
+  saving: boolean;
+  saveError: string | null;
+}
+
+export function GatewayConfigModal({
+  isOpen,
+  onClose,
+  mode,
+  onModeChange,
+  gatewayStatus,
+  discoveredTools,
+  onSaveConfig,
+  saving,
+  saveError,
+}: GatewayConfigModalProps) {
+  const [gatewayUrl, setGatewayUrl] = useState(gatewayStatus.gatewayUrl);
+  const [transport, setTransport] = useState<McpTransport>(gatewayStatus.transport);
+  const [pollingSec, setPollingSec] = useState(
+    Math.round(gatewayStatus.pollingIntervalMs / 1000),
+  );
+  const [bindings, setBindings] = useState<ToolBindings>(gatewayStatus.toolBindings);
+
+  useEffect(() => {
+    if (isOpen) {
+      setGatewayUrl(gatewayStatus.gatewayUrl);
+      setTransport(gatewayStatus.transport);
+      setPollingSec(Math.round(gatewayStatus.pollingIntervalMs / 1000));
+      setBindings(gatewayStatus.toolBindings);
+    }
+  }, [isOpen, gatewayStatus]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, onClose]);
+
+  if (!isOpen) return null;
+
+  const bindingFields: { key: keyof ToolBindings; label: string }[] = [
+    { key: 'search', label: 'Tool de Busca / Entidades (Explorar)' },
+    { key: 'abstractions', label: 'Tool de Abstrações (Níveis & Relações)' },
+    { key: 'history', label: 'Tool de Histórico / Snapshots' },
+    { key: 'insights', label: 'Tool de Insights / Clusters' },
+    { key: 'promptStudio', label: 'Tool do Prompt Studio (NEXUS)' },
+  ];
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await onSaveConfig({
+      gatewayUrl,
+      transport,
+      pollingIntervalMs: Math.max(5, pollingSec) * 1000,
+      toolBindings: bindings,
+    });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/40 p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="gateway-modal-title"
+    >
+      <div className="w-full max-w-2xl rounded-xl border border-slate-200 bg-white shadow-xl max-h-[90vh] overflow-y-auto">
+        <div className="flex items-center justify-between border-b border-slate-200 px-6 py-4">
+          <div className="flex items-center gap-2.5">
+            <Server className="w-5 h-5 text-blue-700" aria-hidden="true" />
+            <h2
+              id="gateway-modal-title"
+              className="text-lg font-semibold text-slate-900"
+            >
+              Adaptador gateway-MCP e NEXUS
+            </h2>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Fechar configuração do gateway"
+            className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        <form onSubmit={handleSubmit} className="p-6 space-y-6">
+          <section className="space-y-2">
+            <span className="block text-sm font-medium text-slate-900">
+              Fonte de dados da interface
+            </span>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <button
+                type="button"
+                onClick={() => onModeChange('demo')}
+                className={`text-left rounded-lg border p-3.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                  mode === 'demo'
+                    ? 'border-blue-600 bg-blue-50/70 text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-sm font-semibold">Modo Demonstração (Mock)</div>
+                <p className="mt-1 text-xs text-slate-600">
+                  Usa catálogo determinístico simulado e identifica claramente que não há gateway real conectado.
+                </p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onModeChange('live')}
+                className={`text-left rounded-lg border p-3.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600 ${
+                  mode === 'live'
+                    ? 'border-blue-600 bg-blue-50/70 text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                }`}
+              >
+                <div className="text-sm font-semibold">Gateway Real (MCP)</div>
+                <p className="mt-1 text-xs text-slate-600">
+                  Conecta via proxy backend (/api/mcp/*) usando contratos reais descobertos via JSON-RPC 2.0.
+                </p>
+              </button>
+            </div>
+          </section>
+
+          <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 flex items-start gap-3">
+            <Lock className="w-4 h-4 text-slate-700 mt-0.5 shrink-0" aria-hidden="true" />
+            <div className="text-xs text-slate-700 space-y-1">
+              <p className="font-medium text-slate-900">
+                Segurança de credenciais no servidor
+              </p>
+              <p>
+                Tokens de autenticação nunca são enviados ou armazenados no navegador. Estado atual no servidor:{' '}
+                <strong className="font-semibold">
+                  {gatewayStatus.hasServerSecret
+                    ? `Credencial configurada (${gatewayStatus.authHeaderName})`
+                    : 'Nenhuma credencial definida em MCP_GATEWAY_TOKEN'}
+                </strong>
+                .
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="sm:col-span-2">
+              <label
+                htmlFor="mcp-gateway-url"
+                className="block text-sm font-medium text-slate-800 mb-1.5"
+              >
+                URL do endpoint gateway-MCP
+              </label>
+              <input
+                id="mcp-gateway-url"
+                type="url"
+                value={gatewayUrl}
+                onChange={(e) => setGatewayUrl(e.target.value)}
+                placeholder="https://seu-gateway-mcp.exemplo/mcp"
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 font-mono focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="mcp-transport"
+                className="block text-sm font-medium text-slate-800 mb-1.5"
+              >
+                Transporte suportado
+              </label>
+              <select
+                id="mcp-transport"
+                value={transport}
+                onChange={(e) => setTransport(e.target.value as McpTransport)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              >
+                <option value="streamable-http">Streamable HTTP (MCP JSON-RPC)</option>
+                <option value="http-jsonrpc">HTTP JSON-RPC 2.0 (Sob demanda)</option>
+                <option value="sse">SSE (Server-Sent Events)</option>
+              </select>
+            </div>
+
+            <div>
+              <label
+                htmlFor="mcp-polling-sec"
+                className="block text-sm font-medium text-slate-800 mb-1.5"
+              >
+                Intervalo de polling moderado (segundos)
+              </label>
+              <input
+                id="mcp-polling-sec"
+                type="number"
+                min={5}
+                max={120}
+                value={pollingSec}
+                onChange={(e) => setPollingSec(Number(e.target.value) || 15)}
+                className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              />
+            </div>
+          </div>
+
+          <section className="space-y-3 border-t border-slate-200 pt-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900">
+                Mapeamento explícito de tools MCP
+              </h3>
+              <p className="text-xs text-slate-600 mt-0.5">
+                Vincule apenas nomes reais de tools retornados por <code className="font-mono">tools/list</code>. A interface não presume nomes não descobertos.
+              </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              {bindingFields.map((field) => (
+                <div key={field.key}>
+                  <label
+                    htmlFor={`binding-${field.key}`}
+                    className="block text-xs font-medium text-slate-700 mb-1"
+                  >
+                    {field.label}
+                  </label>
+                  <input
+                    id={`binding-${field.key}`}
+                    type="text"
+                    list="discovered-mcp-tools"
+                    value={bindings[field.key] || ''}
+                    onChange={(e) =>
+                      setBindings((prev) => ({ ...prev, [field.key]: e.target.value }))
+                    }
+                    placeholder="Nome exato da tool MCP (opcional)"
+                    className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-mono text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  />
+                </div>
+              ))}
+            </div>
+            <datalist id="discovered-mcp-tools">
+              {discoveredTools.map((tool) => (
+                <option key={tool.name} value={tool.name} />
+              ))}
+            </datalist>
+          </section>
+
+          {saveError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800"
+            >
+              {saveError}
+            </div>
+          )}
+
+          <div className="flex items-center justify-end gap-3 border-t border-slate-200 pt-4">
+            <button
+              type="button"
+              onClick={onClose}
+              className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            >
+              Cancelar
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="rounded-lg bg-blue-700 px-4 py-2 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            >
+              {saving ? 'Aplicando...' : 'Salvar e reconectar'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
