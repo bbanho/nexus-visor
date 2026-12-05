@@ -1,0 +1,30 @@
+O problema dos nulos é real e localizei: a tabela blobs tem ~12 colunas nullable (project, version, content_hash, prev_blob_id, ast_parsed...). Cada linha carrega um monte de NULL porque tipos diferentes precisam de campos diferentes. É o anti-padrão "tabela larga e esparsa". Sua intuição de 2 campos ataca exatamente isso.
+E um fato importante: o "caminhar" que você quer já existe — walk.rs faz CTE recursiva com MAX_WALK_DEPTH = 3 e allowed_relations opt-in. Então a recursão pode ser na query, não no storage. Isso resolve o temor fractal.
+Viabilidade das três formas, no Postgres:
+1. Dois campos (k, v JSONB) — viável e ideal
+CREATE TABLE quanta (
+  k TEXT PRIMARY KEY,      -- id endereçado por conteúdo
+  v JSONB NOT NULL         -- {type, data, version, refs:[{rel,target}]}
+);
+CREATE INDEX ON quanta ((v->>'type'));        -- tipo decidível, sem 3ª coluna
+CREATE INDEX ON quanta USING GIN ((v->'refs'));
+- Zero NULL: os dois campos NOT NULL. Campo esparso vira chave ausente no JSONB, não coluna NULL.
+- Tipo preservado dentro de v, indexável sem adicionar coluna.
+- Veredito: melhor custo/benefício. Mata os nulos e mantém tudo consultável.
+2. n-pla key-value — viável, mas complexidade a mais
+- k TEXT[] como chave composta (índice de tensor). Funciona, mas PK de array é ruim pra join.
+- O "tipo" pode ser o 1º elemento da tupla. Dá pra fazer, mas você ganha pouco sobre a forma 1 e paga em indexação.
+- Veredito: viável, desnecessário agora.
+3. Recursão q = k*q'[k,v'] — viável, com uma ressalva
+- JSONB é recursivo nativamente, então v pode conter {k: v'} aninhado. A estrutura existe.
+- O risco fractal é real se você guardar expansão inline ilimitada. A solução: guarde refs (ids), não a vizinhança expandida. Expanda sob demanda, com profundidade limitada — exatamente o que walk.rs já faz.
+- Veredito: viável como recursão de query, não de storage.
+Minha recomendação, honrando os 2 campos:
+quanta(k, v)          ← conteúdo + tipo + versão, sem nulos
+agent_links           ← relações (part_of, semantic_bridge, ...) — já existe
+walk.rs (CTE)         ← caminhar opt-in: vizinhança local ou só relação direta
+- O store fica com 2 campos. As relações ficam na tabela de arestas que já existe (consultável, normalizada).
+- O "tensor/recursão" vira a expansão opt-in do walk: depth=1 = só relação direta; depth=N = vizinhança local. Você escolhe por query, não por schema.
+- Tipo novo, relação nova, formato novo: nada disso adiciona coluna nem NULL.
+Se você quiser o nó auto-contido (refs dentro de v, mais próximo do fractal), também é viável — só troca o join do walk por expansão JSONB. Mas eu manteria agent_links porque o walk já funciona e é mais fácil de consultar globalmente.
+Uma pergunta pra fechar o desenho: as relações ficam em agent_links (normalizado, walk atual) ou dentro de v->'refs' (nó auto-contido, mais fractal)? Isso decide se o walk continua como está ou vira expansão JSONB.
