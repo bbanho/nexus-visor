@@ -1,12 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Lock, Server, X } from 'lucide-react';
+import { Code2, Lock, Plus, Server, X } from 'lucide-react';
 import type {
   DataSourceMode,
+  DslConfigState,
+  DslDialect,
   GatewayStatusInfo,
   McpToolDefinition,
   McpTransport,
+  OAuthUserProfile,
   ToolBindings,
 } from '../types/nexus';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface GatewayConfigModalProps {
   isOpen: boolean;
@@ -15,6 +19,14 @@ interface GatewayConfigModalProps {
   onModeChange: (mode: DataSourceMode) => void;
   gatewayStatus: GatewayStatusInfo;
   discoveredTools: McpToolDefinition[];
+  dslConfig: DslConfigState;
+  onSaveDslConfig: (next: DslConfigState) => void;
+  oauthProfile: OAuthUserProfile | null;
+  oauthHasToken: boolean;
+  oauthBusy: boolean;
+  oauthError: string | null;
+  onOAuthSignIn: () => void;
+  onOAuthSignOut: () => void;
   onSaveConfig: (config: {
     gatewayUrl: string;
     transport: McpTransport;
@@ -32,6 +44,14 @@ export function GatewayConfigModal({
   onModeChange,
   gatewayStatus,
   discoveredTools,
+  dslConfig,
+  onSaveDslConfig,
+  oauthProfile,
+  oauthHasToken,
+  oauthBusy,
+  oauthError,
+  onOAuthSignIn,
+  onOAuthSignOut,
   onSaveConfig,
   saving,
   saveError,
@@ -42,6 +62,9 @@ export function GatewayConfigModal({
     Math.round(gatewayStatus.pollingIntervalMs / 1000),
   );
   const [bindings, setBindings] = useState<ToolBindings>(gatewayStatus.toolBindings);
+  const [draftDsl, setDraftDsl] = useState<DslConfigState>(dslConfig);
+  const [newRuleLabel, setNewRuleLabel] = useState('');
+  const [newRulePattern, setNewRulePattern] = useState('');
 
   useEffect(() => {
     if (isOpen) {
@@ -49,8 +72,9 @@ export function GatewayConfigModal({
       setTransport(gatewayStatus.transport);
       setPollingSec(Math.round(gatewayStatus.pollingIntervalMs / 1000));
       setBindings(gatewayStatus.toolBindings);
+      setDraftDsl(dslConfig);
     }
-  }, [isOpen, gatewayStatus]);
+  }, [isOpen, gatewayStatus, dslConfig]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -71,8 +95,29 @@ export function GatewayConfigModal({
     { key: 'promptStudio', label: 'Tool do Prompt Studio (NEXUS)' },
   ];
 
+  const handleAddRule = () => {
+    if (!newRuleLabel.trim() || !newRulePattern.trim()) return;
+    const nextDsl: DslConfigState = {
+      ...draftDsl,
+      rules: [
+        ...draftDsl.rules,
+        {
+          id: `rule-custom-${Date.now()}`,
+          label: newRuleLabel.trim(),
+          pattern: newRulePattern.trim(),
+          expansion: 'CUSTOM_BRIDGE',
+          active: true,
+        },
+      ],
+    };
+    setDraftDsl(nextDsl);
+    setNewRuleLabel('');
+    setNewRulePattern('');
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    onSaveDslConfig(draftDsl);
     await onSaveConfig({
       gatewayUrl,
       transport,
@@ -88,8 +133,8 @@ export function GatewayConfigModal({
       aria-modal="true"
       aria-labelledby="gateway-modal-title"
     >
-      <div className="w-full max-w-2xl rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] shadow-xl max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26334D] px-6 py-4">
+      <div className="w-full max-w-2xl rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] shadow-xl max-h-[90vh] flex flex-col overflow-hidden">
+        <div className="flex items-center justify-between border-b border-slate-200 dark:border-[#26334D] px-6 py-4 shrink-0">
           <div className="flex items-center gap-2.5">
             <Server className="w-5 h-5 text-blue-700 dark:text-[#60A5FA]" aria-hidden="true" />
             <h2
@@ -109,7 +154,8 @@ export function GatewayConfigModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-6">
+        <form onSubmit={handleSubmit} className="flex flex-col flex-1 min-h-0">
+          <div className="flex-1 overflow-y-auto p-6 space-y-6">
           <section className="space-y-2">
             <span className="block text-sm font-medium text-slate-900 dark:text-[#DCE4F0]">
               Fonte de dados da interface
@@ -261,6 +307,135 @@ export function GatewayConfigModal({
             </datalist>
           </section>
 
+          {/* Meta-Linguagem / DSL Configuration */}
+          <section className="space-y-3 border-t border-slate-200 dark:border-[#26334D] pt-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <Code2 className="w-4 h-4 text-emerald-700 dark:text-[#34D399]" aria-hidden="true" />
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
+                  Meta-linguagem &amp; DSL simplificada
+                </h3>
+              </div>
+              <label className="inline-flex items-center gap-2 text-xs text-slate-800 dark:text-[#DCE4F0]">
+                <input
+                  type="checkbox"
+                  checked={draftDsl.enabled}
+                  onChange={(e) => setDraftDsl({ ...draftDsl, enabled: e.target.checked })}
+                />
+                <span>Ativa</span>
+              </label>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+              <div>
+                <label
+                  htmlFor="dsl-dialect-select"
+                  className="block font-medium text-slate-700 dark:text-[#93A4BE] mb-1"
+                >
+                  Dialeto proposto
+                </label>
+                <select
+                  id="dsl-dialect-select"
+                  value={draftDsl.dialect}
+                  onChange={(e) =>
+                    setDraftDsl({ ...draftDsl, dialect: e.target.value as DslDialect })
+                  }
+                  className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
+                >
+                  <option value="nexus-pipe">nexus-pipe (@axis |&gt; @t3 |&gt; @sql)</option>
+                  <option value="sql-tensor">sql-tensor (SELECT ... WHERE AST_MATCH)</option>
+                </select>
+              </div>
+              <div className="flex items-end pb-1.5">
+                <label className="inline-flex items-center gap-2 text-xs text-slate-800 dark:text-[#DCE4F0]">
+                  <input
+                    type="checkbox"
+                    checked={draftDsl.autoSuggest}
+                    onChange={(e) =>
+                      setDraftDsl({ ...draftDsl, autoSuggest: e.target.checked })
+                    }
+                  />
+                  <span>Sugerir expressão DSL nas queries combinadas</span>
+                </label>
+              </div>
+            </div>
+
+            <ul className="space-y-1.5 text-xs">
+              {draftDsl.rules.map((rule) => (
+                <li
+                  key={rule.id}
+                  className="flex items-center justify-between gap-2 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-3 py-1.5"
+                >
+                  <label className="flex items-center gap-2 min-w-0">
+                    <input
+                      type="checkbox"
+                      checked={rule.active}
+                      onChange={() =>
+                        setDraftDsl({
+                          ...draftDsl,
+                          rules: draftDsl.rules.map((r) =>
+                            r.id === rule.id ? { ...r, active: !r.active } : r,
+                          ),
+                        })
+                      }
+                    />
+                    <span className="font-medium text-slate-900 dark:text-[#DCE4F0] truncate">
+                      {rule.label}
+                    </span>
+                  </label>
+                  <code className="font-mono text-[11px] text-slate-600 dark:text-[#93A4BE] truncate max-w-[260px]">
+                    {rule.pattern}
+                  </code>
+                </li>
+              ))}
+            </ul>
+
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-center">
+              <input
+                type="text"
+                value={newRuleLabel}
+                onChange={(e) => setNewRuleLabel(e.target.value)}
+                placeholder="Nome da regra DSL"
+                className="sm:col-span-4 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1.5 text-xs text-slate-900 dark:text-[#DCE4F0]"
+              />
+              <input
+                type="text"
+                value={newRulePattern}
+                onChange={(e) => setNewRulePattern(e.target.value)}
+                placeholder="Ex: @t4.poincare(r<0.6)"
+                className="sm:col-span-6 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1.5 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
+              />
+              <button
+                type="button"
+                onClick={handleAddRule}
+                className="sm:col-span-2 inline-flex items-center justify-center gap-1 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-2.5 py-1.5 text-xs font-medium text-slate-800 dark:text-[#DCE4F0]"
+              >
+                <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Incluir</span>
+              </button>
+            </div>
+          </section>
+
+          {/* Google OAuth Web Priority Section */}
+          <section className="space-y-2.5 border-t border-slate-200 dark:border-[#26334D] pt-4">
+            <div>
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
+                Autenticação Gemini no navegador (Google OAuth Web)
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-[#93A4BE] mt-0.5">
+                Quando conectado, o token OAuth permanece apenas na RAM do navegador e tem prioridade para geração de documentos, Prompt Studio e Grounding.
+              </p>
+            </div>
+            <GoogleSignInButton
+              profile={oauthProfile}
+              hasInMemoryToken={oauthHasToken}
+              busy={oauthBusy}
+              errorMessage={oauthError}
+              onSignIn={onOAuthSignIn}
+              onSignOut={onOAuthSignOut}
+            />
+          </section>
+
           {saveError && (
             <div
               role="alert"
@@ -270,7 +445,9 @@ export function GatewayConfigModal({
             </div>
           )}
 
-          <div className="flex items-center justify-end gap-3 border-t border-slate-200 dark:border-[#26334D] pt-4">
+          </div>
+
+          <div className="flex items-center justify-end gap-3 border-t border-slate-200 dark:border-[#26334D] bg-slate-50/70 dark:bg-[#0B111E] px-6 py-3.5 shrink-0">
             <button
               type="button"
               onClick={onClose}

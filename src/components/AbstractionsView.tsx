@@ -6,12 +6,20 @@ import {
   ExternalLink,
   Layers,
 } from 'lucide-react';
-import type { NexusEntity, NvisorDepthMode, WorkspaceSnapshot } from '../types/nexus';
+import type {
+  AxisFilterState,
+  NexusEntity,
+  NvisorDepthMode,
+  WorkspaceSnapshot,
+} from '../types/nexus';
+import { getEntityAddress, passesAxisFilter } from '../utils/hybridQueryEngine';
 import {
+  getAvailableFilters,
   getHorizontalNeighbors,
   getVerticalNeighbors,
 } from '../utils/nexusFilter';
 import { ArchitectureDiagrams } from './visuals/ArchitectureDiagrams';
+import { CentralAxisBar } from './visuals/CentralAxisBar';
 import { TopologyInstruments } from './visuals/TopologyInstruments';
 
 interface AbstractionsViewProps {
@@ -20,6 +28,8 @@ interface AbstractionsViewProps {
   selectedEntityId: string | null;
   onSelectEntity: (entityId: string) => void;
   onOpenInExplore: (entityId: string) => void;
+  axisFilter: AxisFilterState;
+  onChangeAxisFilter: (next: AxisFilterState) => void;
 }
 
 export function AbstractionsView({
@@ -28,7 +38,22 @@ export function AbstractionsView({
   selectedEntityId,
   onSelectEntity,
   onOpenInExplore,
+  axisFilter,
+  onChangeAxisFilter,
 }: AbstractionsViewProps) {
+  const availableFilters = useMemo(
+    () => getAvailableFilters(workspace.entities),
+    [workspace.entities],
+  );
+
+  const visibleEntities = useMemo(
+    () =>
+      workspace.entities.filter((ent) =>
+        passesAxisFilter(ent, getEntityAddress(ent), axisFilter),
+      ),
+    [workspace.entities, axisFilter],
+  );
+
   const sortedLevels = useMemo(
     () => [...workspace.levels].sort((a, b) => b.order - a.order),
     [workspace.levels],
@@ -38,15 +63,20 @@ export function AbstractionsView({
 
   const activeEntity: NexusEntity | null = useMemo(() => {
     if (selectedEntityId) {
-      const found = workspace.entities.find((e) => e.id === selectedEntityId);
+      const found = visibleEntities.find((e) => e.id === selectedEntityId);
       if (found) return found;
     }
     if (focusedLevelId) {
-      const inLevel = workspace.entities.find((e) => e.levelId === focusedLevelId);
+      const inLevel = visibleEntities.find((e) => e.levelId === focusedLevelId);
       if (inLevel) return inLevel;
     }
-    return workspace.entities[0] || null;
-  }, [workspace.entities, selectedEntityId, focusedLevelId]);
+    return visibleEntities[0] || workspace.entities[0] || null;
+  }, [visibleEntities, workspace.entities, selectedEntityId, focusedLevelId]);
+
+  const activeAddress = useMemo(
+    () => (activeEntity ? getEntityAddress(activeEntity) : null),
+    [activeEntity],
+  );
 
   const effectiveLevelId =
     activeEntity?.levelId || focusedLevelId || sortedLevels[0]?.id || '';
@@ -62,8 +92,8 @@ export function AbstractionsView({
   }, [activeEntity, workspace.entities]);
 
   const entitiesInLevel = useMemo(
-    () => workspace.entities.filter((e) => e.levelId === effectiveLevelId),
-    [workspace.entities, effectiveLevelId],
+    () => visibleEntities.filter((e) => e.levelId === effectiveLevelId),
+    [visibleEntities, effectiveLevelId],
   );
 
   const handleStepVertical = (direction: 'up' | 'down') => {
@@ -140,6 +170,16 @@ export function AbstractionsView({
         )}
       </div>
 
+      {/* Shared Multi-Axis Architectural Filter */}
+      <CentralAxisBar
+        axisFilter={axisFilter}
+        onChangeAxisFilter={onChangeAxisFilter}
+        availableTypes={availableFilters.types}
+        matchedEntityCount={visibleEntities.length}
+        totalEntityCount={workspace.entities.length}
+        compact
+      />
+
       {/* Interactive Vertical & Horizontal Explorer */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <section
@@ -155,7 +195,7 @@ export function AbstractionsView({
           <ol className="divide-y divide-slate-100 dark:divide-[#26334D]">
             {sortedLevels.map((level) => {
               const isCurrent = level.id === effectiveLevelId;
-              const items = workspace.entities.filter((e) => e.levelId === level.id);
+              const items = visibleEntities.filter((e) => e.levelId === level.id);
               return (
                 <li key={level.id}>
                   <button
@@ -227,29 +267,46 @@ export function AbstractionsView({
             </div>
           ) : (
             <>
-              <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-5 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
-                <div className="min-w-0">
-                  <div className="text-xs text-slate-500 dark:text-[#93A4BE]">
-                    Entidade em foco · {activeEntity.levelLabel}
+              <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-5 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
+                  <div className="min-w-0">
+                    <div className="text-xs text-slate-500 dark:text-[#93A4BE]">
+                      Entidade em foco · {activeEntity.levelLabel}
+                      {activeAddress ? ` · ${activeAddress.tier}` : ''}
+                    </div>
+                    <h2 className="mt-1 text-xl font-bold text-slate-900 dark:text-[#DCE4F0]">
+                      {activeEntity.name}
+                    </h2>
+                    <p className="mt-0.5 text-xs font-mono text-slate-600 dark:text-[#93A4BE]">
+                      {activeEntity.path}
+                    </p>
+                    <p className="mt-2 text-sm text-slate-700 dark:text-[#DCE4F0]">
+                      {activeEntity.summary}
+                    </p>
                   </div>
-                  <h2 className="mt-1 text-xl font-bold text-slate-900 dark:text-[#DCE4F0]">
-                    {activeEntity.name}
-                  </h2>
-                  <p className="mt-0.5 text-xs font-mono text-slate-600 dark:text-[#93A4BE]">
-                    {activeEntity.path}
-                  </p>
-                  <p className="mt-2 text-sm text-slate-700 dark:text-[#DCE4F0]">
-                    {activeEntity.summary}
-                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onOpenInExplore(activeEntity.id)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] hover:bg-slate-50 dark:hover:bg-[#1E2C47] whitespace-nowrap shrink-0"
+                  >
+                    <span>Abrir em Explorar</span>
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => onOpenInExplore(activeEntity.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] hover:bg-slate-50 dark:hover:bg-[#1E2C47] whitespace-nowrap shrink-0"
-                >
-                  <span>Abrir em Explorar</span>
-                  <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
+
+                {activeAddress && (
+                  <div className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-3 py-2 text-xs font-mono flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 dark:text-[#93A4BE]">
+                    <span>
+                      SQL: <strong className="text-slate-900 dark:text-[#DCE4F0]">{activeAddress.sqlUuid.slice(0, 13)}</strong>
+                    </span>
+                    <span>
+                      Vetor: <strong className="text-blue-700 dark:text-[#60A5FA]">{activeAddress.vectorPointId}</strong>
+                    </span>
+                    <span>
+                      Composição: <strong className="text-emerald-700 dark:text-[#34D399]">{activeAddress.compositionKinds.join(' + ')}</strong>
+                    </span>
+                  </div>
+                )}
               </div>
 
               {(vertical.parents.length > 0 ||

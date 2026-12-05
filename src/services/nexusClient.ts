@@ -20,6 +20,7 @@ import type {
   PromptSourceRef,
   PromptStudioRecord,
   PromptStudioRequest,
+  SavedAnalyticalDoc,
   ToolBindings,
   WorkspaceSnapshot,
 } from '../types/nexus';
@@ -64,6 +65,32 @@ export async function saveNvisorState(
   return response.json();
 }
 
+export async function fetchNvisorSnapshots(
+  signal?: AbortSignal,
+): Promise<{ docs: SavedAnalyticalDoc[]; updatedAt: string }> {
+  const response = await fetch('/api/nvisor/snapshots', { signal });
+  if (!response.ok) {
+    throw new Error(`Falha ao carregar snapshots analíticos (${response.status}).`);
+  }
+  return response.json();
+}
+
+export async function saveAnalyticalDocSnapshot(
+  doc: SavedAnalyticalDoc,
+  signal?: AbortSignal,
+): Promise<{ ok: boolean; docs: SavedAnalyticalDoc[]; updatedAt: string }> {
+  const response = await fetch('/api/nvisor/snapshots', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(doc),
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`Falha ao salvar documento analítico (${response.status}).`);
+  }
+  return response.json();
+}
+
 export async function requestGeminiMncRefinement(params: {
   traceTitle: string;
   symptom: string;
@@ -97,8 +124,10 @@ export async function requestGeminiMncRefinement(params: {
 
 export async function fetchGatewayStatus(
   signal?: AbortSignal,
+  probe = false,
 ): Promise<GatewayStatusInfo> {
-  const response = await fetch('/api/mcp/status', { signal });
+  const url = probe ? '/api/mcp/status?probe=1' : '/api/mcp/status';
+  const response = await fetch(url, { signal });
   if (!response.ok) {
     throw new Error(`Falha ao consultar status do gateway (${response.status}).`);
   }

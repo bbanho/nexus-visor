@@ -3,6 +3,9 @@ import {
   AlertTriangle,
   Check,
   Copy,
+  ExternalLink,
+  Globe,
+  MapPin,
   RefreshCw,
   RotateCcw,
   Send,
@@ -11,7 +14,9 @@ import {
 } from 'lucide-react';
 import type {
   GatewayStatusInfo,
+  GroundingMode,
   NexusEntity,
+  OAuthUserProfile,
   PromptDetailLevel,
   PromptFormat,
   PromptStudioRecord,
@@ -20,12 +25,19 @@ import type {
 } from '../types/nexus';
 import { formatDateTime } from '../utils/formatters';
 import { getAvailableFilters } from '../utils/nexusFilter';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface PromptStudioViewProps {
   workspace: WorkspaceSnapshot;
   gatewayStatus: GatewayStatusInfo;
   seedEntity: NexusEntity | null;
   history: PromptStudioRecord[];
+  oauthProfile: OAuthUserProfile | null;
+  oauthHasToken: boolean;
+  oauthBusy: boolean;
+  oauthError: string | null;
+  onOAuthSignIn: () => void;
+  onOAuthSignOut: () => void;
   onGeneratePrompt: (
     request: PromptStudioRequest,
   ) => Promise<{ ok: boolean; record?: PromptStudioRecord; errorMessage?: string }>;
@@ -39,6 +51,12 @@ export function PromptStudioView({
   gatewayStatus,
   seedEntity,
   history,
+  oauthProfile,
+  oauthHasToken,
+  oauthBusy,
+  oauthError,
+  onOAuthSignIn,
+  onOAuthSignOut,
   onGeneratePrompt,
   onUpdateEditedPrompt,
   onRestoreOriginalPrompt,
@@ -57,6 +75,7 @@ export function PromptStudioView({
   const [scope, setScope] = useState<string>(seedEntity?.project || 'all');
   const [format, setFormat] = useState<PromptFormat>('structured_instruction');
   const [detailLevel, setDetailLevel] = useState<PromptDetailLevel>('balanced');
+  const [groundingMode, setGroundingMode] = useState<GroundingMode>('none');
   const [constraints, setConstraints] = useState(
     'Usar apenas contratos reais observados; indicar lacunas de contexto explicitamente.',
   );
@@ -91,6 +110,7 @@ export function PromptStudioView({
         format,
         detailLevel,
         constraints,
+        groundingMode,
       });
       if (!res.ok) {
         setSubmitError(
@@ -117,13 +137,24 @@ export function PromptStudioView({
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
-          Prompt Studio · gateway-MCP → NEXUS → Prompt
-        </h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
-          Envie o objetivo ao gateway-MCP para que o NEXUS recupere contexto estrutural e gere ou refine um prompt auditável.
-        </p>
+      <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
+            Prompt Studio · Gemini OAuth Web / gateway-MCP → Prompt
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
+            Prioriza sessão Google OAuth Web em memória (com fallback seguro no servidor) e grounding opcional via Google Search ou Google Maps.
+          </p>
+        </div>
+
+        <GoogleSignInButton
+          profile={oauthProfile}
+          hasInMemoryToken={oauthHasToken}
+          busy={oauthBusy}
+          errorMessage={oauthError}
+          onSignIn={onOAuthSignIn}
+          onSignOut={onOAuthSignOut}
+        />
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
@@ -133,14 +164,14 @@ export function PromptStudioView({
         >
           <div className="border-b border-slate-100 dark:border-[#26334D] pb-3">
             <h2 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
-              Solicitação ao NEXUS via gateway-MCP
+              Solicitação de inferência e refinamento
             </h2>
             <p className="text-xs text-slate-500 dark:text-[#93A4BE] mt-0.5">
-              {workspace.mode === 'demo'
-                ? 'Executará simulação explícita usando o catálogo demonstrativo.'
-                : gatewayStatus.toolBindings.promptStudio
-                  ? `Tool vinculada: ${gatewayStatus.toolBindings.promptStudio}`
-                  : 'Atenção: vincule uma tool MCP do Prompt Studio antes de enviar em modo real.'}
+              {oauthHasToken
+                ? 'Rota ativa: Gemini OAuth Web direto no navegador (token apenas em RAM).'
+                : workspace.mode === 'live' && gatewayStatus.toolBindings.promptStudio
+                  ? `Tool MCP vinculada: ${gatewayStatus.toolBindings.promptStudio}`
+                  : 'Rota alternativa: proxy Gemini protegido no servidor (/api/nexus/generate).'}
             </p>
           </div>
 
@@ -251,6 +282,35 @@ export function PromptStudioView({
                   }`}
                 >
                   {label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <span className="block text-xs font-medium text-slate-800 dark:text-[#DCE4F0] mb-1.5">
+              Grounding externo (exclusivo)
+            </span>
+            <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-slate-100 dark:bg-[#0B111E] p-1 border border-slate-200 dark:border-[#26334D]">
+              {(
+                [
+                  ['none', 'Local', Sparkles],
+                  ['search', 'Google Search', Globe],
+                  ['maps', 'Google Maps', MapPin],
+                ] as const
+              ).map(([val, label, Icon]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setGroundingMode(val)}
+                  className={`inline-flex items-center justify-center gap-1 rounded-md py-1.5 px-2 text-xs font-medium transition-colors ${
+                    groundingMode === val
+                      ? 'bg-white dark:bg-[#172236] text-slate-900 dark:text-[#DCE4F0] shadow-xs'
+                      : 'text-slate-600 dark:text-[#93A4BE] hover:text-slate-900 dark:hover:text-[#DCE4F0]'
+                  }`}
+                >
+                  <Icon className="w-3 h-3" aria-hidden="true" />
+                  <span>{label}</span>
                 </button>
               ))}
             </div>
@@ -422,6 +482,38 @@ export function PromptStudioView({
                   className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3.5 text-xs font-mono text-slate-900 dark:text-[#DCE4F0] leading-relaxed"
                 />
               </div>
+
+              {activeRecord.citations && activeRecord.citations.length > 0 && (
+                <div className="rounded-lg border border-blue-200 dark:border-[#60A5FA]/40 bg-blue-50/40 dark:bg-[#0B111E] p-3.5 space-y-2">
+                  <div className="text-xs font-semibold text-blue-900 dark:text-[#60A5FA]">
+                    Citações de Grounding (
+                    {activeRecord.groundingMode === 'maps' ? 'Google Maps' : 'Google Search'})
+                  </div>
+                  <ul className="space-y-1.5 text-xs">
+                    {activeRecord.citations.map((cit, i) => (
+                      <li key={`${cit.uri}-${i}`}>
+                        <a
+                          href={cit.uri}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 font-medium text-blue-700 dark:text-[#60A5FA] hover:underline"
+                        >
+                          <span>{cit.title}</span>
+                          <ExternalLink className="w-3 h-3" aria-hidden="true" />
+                        </a>
+                        {cit.snippet && (
+                          <p className="text-slate-600 dark:text-[#93A4BE] mt-0.5">{cit.snippet}</p>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                  {activeRecord.groundingMode === 'maps' && (
+                    <div className="text-[11px] font-medium text-slate-500 dark:text-[#93A4BE]">
+                      Fonte: Google Maps
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div>
                 <h3 className="text-xs font-semibold text-slate-600 dark:text-[#93A4BE] mb-2">

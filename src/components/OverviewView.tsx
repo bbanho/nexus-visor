@@ -10,6 +10,8 @@ import {
   Terminal,
 } from 'lucide-react';
 import type {
+  AxisFilterState,
+  CapturedErrorEvent,
   ChunkStatus,
   GatewayStatusInfo,
   McpToolDefinition,
@@ -19,10 +21,13 @@ import type {
   WorkspaceSnapshot,
 } from '../types/nexus';
 import { eventTypeLabel, formatDateTime } from '../utils/formatters';
-import { validateToolArguments } from '../utils/nexusFilter';
+import { getEntityAddress, passesAxisFilter } from '../utils/hybridQueryEngine';
+import { getAvailableFilters, validateToolArguments } from '../utils/nexusFilter';
 import { StatusIndicator } from './StatusIndicator';
-import { MemoryPipelineGraph } from './visuals/MemoryPipelineGraph';
+import { CentralAxisBar } from './visuals/CentralAxisBar';
 import { ChunkProcessorStrip } from './visuals/ChunkProcessorStrip';
+import { ErrorCaptureTray } from './visuals/ErrorCaptureTray';
+import { MemoryPipelineGraph } from './visuals/MemoryPipelineGraph';
 import { TopologyInstruments } from './visuals/TopologyInstruments';
 
 interface OverviewViewProps {
@@ -34,6 +39,12 @@ interface OverviewViewProps {
   chunks: NexusChunk[];
   chunkStatuses: Record<string, ChunkStatus>;
   savingState: boolean;
+  axisFilter: AxisFilterState;
+  onChangeAxisFilter: (next: AxisFilterState) => void;
+  capturedErrors: CapturedErrorEvent[];
+  onTraceErrorInHistory: (errorEvent: CapturedErrorEvent) => void;
+  onSimulateCapture: () => void;
+  onClearCapturedErrors: () => void;
   onChangeChunkStatus: (chunkId: string, nextStatus: ChunkStatus) => void;
   onInspectCulpritInTimeline: (chunkId: string) => void;
   onTogglePolling: () => void;
@@ -58,6 +69,12 @@ export function OverviewView({
   chunks,
   chunkStatuses,
   savingState,
+  axisFilter,
+  onChangeAxisFilter,
+  capturedErrors,
+  onTraceErrorInHistory,
+  onSimulateCapture,
+  onClearCapturedErrors,
   onChangeChunkStatus,
   onInspectCulpritInTimeline,
   onTogglePolling,
@@ -67,7 +84,34 @@ export function OverviewView({
   onNavigateTab,
   onExecuteTool,
 }: OverviewViewProps) {
-  const [selectedLayer, setSelectedLayer] = useState<MemoryLayer | 'ALL'>('ALL');
+  const selectedLayer = axisFilter.tier;
+  const setSelectedLayer = (layer: MemoryLayer | 'ALL') =>
+    onChangeAxisFilter({ ...axisFilter, tier: layer });
+
+  const availableFilters = useMemo(
+    () => getAvailableFilters(workspace.entities),
+    [workspace.entities],
+  );
+
+  const axisMatchedEntities = useMemo(
+    () =>
+      workspace.entities.filter((ent) =>
+        passesAxisFilter(ent, getEntityAddress(ent), axisFilter),
+      ),
+    [workspace.entities, axisFilter],
+  );
+
+  const axisFilteredChunks = useMemo(
+    () =>
+      chunks.filter((chk) => {
+        if (axisFilter.abstractionLevel !== 'all' && chk.levelId !== axisFilter.abstractionLevel) {
+          return false;
+        }
+        return true;
+      }),
+    [chunks, axisFilter.abstractionLevel],
+  );
+
   const [selectedToolName, setSelectedToolName] = useState<string>(
     workspace.tools[0]?.name || '',
   );
@@ -257,9 +301,18 @@ export function OverviewView({
         </div>
       </div>
 
+      {/* Multi-axis Architectural Lens */}
+      <CentralAxisBar
+        axisFilter={axisFilter}
+        onChangeAxisFilter={onChangeAxisFilter}
+        availableTypes={availableFilters.types}
+        matchedEntityCount={axisMatchedEntities.length}
+        totalEntityCount={workspace.entities.length}
+      />
+
       {/* Color-coded Memory Pipeline Graph (T1->T4 + Quanta Middleware) */}
       <MemoryPipelineGraph
-        chunks={chunks}
+        chunks={axisFilteredChunks}
         chunkStatuses={chunkStatuses}
         depth={depth}
         selectedLayer={selectedLayer}
@@ -268,13 +321,21 @@ export function OverviewView({
 
       {/* Persistent Chunk Processor Strip */}
       <ChunkProcessorStrip
-        chunks={chunks}
+        chunks={axisFilteredChunks}
         chunkStatuses={chunkStatuses}
         selectedLayer={selectedLayer}
         depth={depth}
         saving={savingState}
         onChangeChunkStatus={onChangeChunkStatus}
         onInspectCulpritInTimeline={onInspectCulpritInTimeline}
+      />
+
+      {/* Automatic Error Capture & Causal Routing */}
+      <ErrorCaptureTray
+        capturedErrors={capturedErrors}
+        onTraceErrorInHistory={onTraceErrorInHistory}
+        onSimulateCapture={onSimulateCapture}
+        onClearResolved={onClearCapturedErrors}
       />
 
       {/* Topology Instruments appear directly when depth === 'topology' */}

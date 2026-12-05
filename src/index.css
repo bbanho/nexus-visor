@@ -11,7 +11,7 @@
   html {
     font-family: var(--font-sans);
     letter-spacing: 0.025em;
-    word-spacing: 0.07em;
+    word-spacing: 0.14em;
     line-height: 1.65;
   }
 
@@ -33,7 +33,7 @@
   /* Keratoconus 45-degree reading relief mode: widens glyph separation cleanly */
   html.reading-relief {
     letter-spacing: 0.055em;
-    word-spacing: 0.14em;
+    word-spacing: 0.22em;
     line-height: 1.82;
   }
 

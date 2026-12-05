@@ -1,27 +1,65 @@
 import { ArrowRight, Eye, Lightbulb } from 'lucide-react';
-import type { NvisorDepthMode, WorkspaceSnapshot } from '../types/nexus';
+import type {
+  CapturedErrorEvent,
+  ChunkStatus,
+  GitCommitNode,
+  NexusChunk,
+  NvisorDepthMode,
+  SavedAnalyticalDoc,
+  WorkspaceSnapshot,
+} from '../types/nexus';
 import { formatShortDate } from '../utils/formatters';
+import { DuckDbSnapshotLab } from './visuals/DuckDbSnapshotLab';
 import { TopologyInstruments } from './visuals/TopologyInstruments';
 
 interface InsightsViewProps {
   workspace: WorkspaceSnapshot;
   depth: NvisorDepthMode;
+  chunks: NexusChunk[];
+  chunkStatuses: Record<string, ChunkStatus>;
+  commits: GitCommitNode[];
+  capturedErrors: CapturedErrorEvent[];
+  savedDocs: SavedAnalyticalDoc[];
+  oauthAuthenticated: boolean;
+  onSaveAnalyticalDoc: (doc: SavedAnalyticalDoc) => Promise<void>;
   onOpenEntity: (entityId: string) => void;
 }
 
-export function InsightsView({ workspace, depth, onOpenEntity }: InsightsViewProps) {
+export function InsightsView({
+  workspace,
+  depth,
+  chunks,
+  chunkStatuses,
+  commits,
+  capturedErrors,
+  savedDocs,
+  oauthAuthenticated,
+  onSaveAnalyticalDoc,
+  onOpenEntity,
+}: InsightsViewProps) {
   const entityMap = new Map(workspace.entities.map((e) => [e.id, e]));
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
-          Insights, fronteiras epistêmicas e relações descobertas
+          Insights, DuckDB &amp; fronteiras epistêmicas
         </h1>
         <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
-          Separação explícita entre evidências observadas e interpretações de modelo, com radar topológico de lacunas.
+          Sincronize snapshots no DuckDB-Wasm, compare hipóteses A/B e separe evidências observadas de interpretações.
         </p>
       </div>
+
+      <DuckDbSnapshotLab
+        chunks={chunks}
+        chunkStatuses={chunkStatuses}
+        entities={workspace.entities}
+        commits={commits}
+        capturedErrors={capturedErrors}
+        savedDocs={savedDocs}
+        oauthAuthenticated={oauthAuthenticated}
+        onSaveAnalyticalDoc={onSaveAnalyticalDoc}
+      />
 
       {depth !== 'simple' && <TopologyInstruments />}
 

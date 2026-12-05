@@ -34,6 +34,8 @@ interface PersistedNvisorState {
   readingRelief: boolean;
   chunkStatuses: Record<string, 'pending' | 'processing' | 'processed' | 'culprit' | 'mitigated'>;
   appliedProposals: Record<string, unknown>;
+  dslConfig?: Record<string, unknown>;
+  capturedErrors?: unknown[];
   updatedAt: string;
 }
 
@@ -50,6 +52,7 @@ const VALID_CHUNK_STATUSES = new Set([
 
 const NVISOR_STATE_DIR = path.resolve(__dirname, '.data');
 const NVISOR_STATE_FILE = path.join(NVISOR_STATE_DIR, 'nvisor-state.json');
+const NVISOR_SNAPSHOTS_FILE = path.join(NVISOR_STATE_DIR, 'nvisor-snapshots.json');
 
 function defaultNvisorState(): PersistedNvisorState {
   return {
@@ -58,6 +61,7 @@ function defaultNvisorState(): PersistedNvisorState {
     readingRelief: false,
     chunkStatuses: {},
     appliedProposals: {},
+    capturedErrors: [],
     updatedAt: new Date().toISOString(),
   };
 }
@@ -85,6 +89,13 @@ function readPersistedNvisorState(): PersistedNvisorState {
         parsed.appliedProposals && typeof parsed.appliedProposals === 'object'
           ? parsed.appliedProposals
           : {},
+      dslConfig:
+        parsed.dslConfig && typeof parsed.dslConfig === 'object'
+          ? parsed.dslConfig
+          : undefined,
+      capturedErrors: Array.isArray(parsed.capturedErrors)
+        ? parsed.capturedErrors.slice(0, 40)
+        : [],
       updatedAt:
         typeof parsed.updatedAt === 'string'
           ? parsed.updatedAt
@@ -99,10 +110,30 @@ function writePersistedNvisorState(next: PersistedNvisorState): PersistedNvisorS
   fs.mkdirSync(NVISOR_STATE_DIR, { recursive: true });
   const stamped: PersistedNvisorState = {
     ...next,
+    capturedErrors: Array.isArray(next.capturedErrors) ? next.capturedErrors.slice(0, 40) : [],
     updatedAt: new Date().toISOString(),
   };
   fs.writeFileSync(NVISOR_STATE_FILE, JSON.stringify(stamped, null, 2), 'utf-8');
   return stamped;
+}
+
+function readSavedDocs(): unknown[] {
+  try {
+    if (!fs.existsSync(NVISOR_SNAPSHOTS_FILE)) return [];
+    const raw = fs.readFileSync(NVISOR_SNAPSHOTS_FILE, 'utf-8');
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeSavedDoc(doc: unknown): unknown[] {
+  fs.mkdirSync(NVISOR_STATE_DIR, { recursive: true });
+  const current = readSavedDocs();
+  const next = [doc, ...current].slice(0, 25);
+  fs.writeFileSync(NVISOR_SNAPSHOTS_FILE, JSON.stringify(next, null, 2), 'utf-8');
+  return next;
 }
 
 function sanitizeGatewayUrl(rawUrl: string): string {
@@ -195,12 +226,160 @@ async function startServer() {
       if (body.appliedProposals && typeof body.appliedProposals === 'object') {
         next.appliedProposals = body.appliedProposals as Record<string, unknown>;
       }
+      if (body.dslConfig && typeof body.dslConfig === 'object') {
+        next.dslConfig = body.dslConfig as Record<string, unknown>;
+      }
+      if (Array.isArray(body.capturedErrors)) {
+        next.capturedErrors = body.capturedErrors.slice(0, 40);
+      }
 
       const saved = writePersistedNvisorState(next);
       return res.json(saved);
     } catch (err) {
       return res.status(500).json({
         error: err instanceof Error ? err.message : 'Falha ao persistir estado do nvisor.',
+      });
+    }
+  });
+
+  app.get('/api/nvisor/snapshots', (_req, res) => {
+    const state = readPersistedNvisorState();
+    const savedDocs = readSavedDocs();
+    return res.json({
+      syncedAt: new Date().toISOString(),
+      persistedState: state,
+      savedDocs,
+    });
+  });
+
+  app.post('/api/nvisor/snapshots', (req, res) => {
+    try {
+      const doc = req.body;
+      if (!doc || typeof doc !== 'object' || typeof doc.markdown !== 'string') {
+        return res.status(400).json({ error: 'Documento de snapshot inválido.' });
+      }
+      const savedDocs = writeSavedDoc(doc);
+      return res.json({ ok: true, savedDocs });
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Falha ao gravar snapshot analítico.',
+      });
+    }
+  });
+
+  app.post('/api/nexus/generate', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        ok: false,
+        errorCode: 'GEMINI_UNCONFIGURED',
+        message:
+          'GEMINI_API_KEY não configurada no servidor. Entre com Google OAuth Web ou configure a chave nas secrets do servidor.',
+      });
+    }
+
+    const body = req.body ?? {};
+    const prompt = typeof body.prompt === 'string' ? body.prompt.trim() : '';
+    const groundingMode =
+      body.groundingMode === 'search' || body.groundingMode === 'maps'
+        ? body.groundingMode
+        : 'none';
+    const latLng =
+      body.latLng &&
+      typeof body.latLng.latitude === 'number' &&
+      typeof body.latLng.longitude === 'number'
+        ? body.latLng
+        : null;
+
+    if (!prompt) {
+      return res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_REQUEST',
+        message: 'Campo "prompt" é obrigatório.',
+      });
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const config: Record<string, unknown> = {};
+      if (groundingMode === 'search') {
+        config.tools = [{ googleSearch: {} }];
+      } else if (groundingMode === 'maps') {
+        config.tools = [{ googleMaps: {} }];
+        if (latLng) {
+          config.toolConfig = {
+            retrievalConfig: {
+              latLng: {
+                latitude: latLng.latitude,
+                longitude: latLng.longitude,
+              },
+            },
+          };
+        }
+      }
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config,
+      });
+
+      const rawChunks =
+        (response.candidates?.[0]?.groundingMetadata?.groundingChunks as Array<{
+          web?: { uri?: string; title?: string };
+          maps?: {
+            uri?: string;
+            title?: string;
+            placeAnswerSources?: { reviewSnippets?: Array<{ content?: string }> };
+          };
+        }>) || [];
+
+      const citations: Array<{
+        kind: 'web' | 'maps';
+        title: string;
+        uri: string;
+        snippet?: string;
+      }> = [];
+      for (const chunk of rawChunks) {
+        if (chunk.web?.uri) {
+          citations.push({
+            kind: 'web',
+            title: chunk.web.title || chunk.web.uri,
+            uri: chunk.web.uri,
+          });
+        } else if (chunk.maps?.uri) {
+          citations.push({
+            kind: 'maps',
+            title: chunk.maps.title || 'Google Maps Place',
+            uri: chunk.maps.uri,
+            snippet: chunk.maps.placeAnswerSources?.reviewSnippets?.[0]?.content,
+          });
+        }
+        if (citations.length >= 12) break;
+      }
+
+      return res.json({
+        ok: true,
+        model: 'gemini-4-hydrogen',
+        text: response.text || '',
+        groundingMode,
+        citations,
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erro ao executar inferência Gemini no servidor.';
+      return res.status(502).json({
+        ok: false,
+        errorCode: 'GEMINI_UPSTREAM_ERROR',
+        message,
       });
     }
   });
@@ -294,8 +473,8 @@ async function startServer() {
     }
   });
 
-  app.get('/api/mcp/status', (_req, res) => {
-    res.json({
+  app.get('/api/mcp/status', async (req, res) => {
+    const base = {
       configured: Boolean(runtimeConfig.gatewayUrl),
       gatewayUrl: runtimeConfig.gatewayUrl,
       transport: runtimeConfig.transport,
@@ -304,7 +483,48 @@ async function startServer() {
       timeoutMs: runtimeConfig.timeoutMs,
       pollingIntervalMs: runtimeConfig.pollingIntervalMs,
       toolBindings: runtimeConfig.toolBindings,
-    });
+    };
+
+    if (req.query.probe === '1' && runtimeConfig.gatewayUrl) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), Math.min(runtimeConfig.timeoutMs, 2000));
+      try {
+        const upstream = await fetch(runtimeConfig.gatewayUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            ...buildServerAuthHeaders(),
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'initialize',
+            params: {
+              protocolVersion: '2025-03-26',
+              capabilities: {},
+              clientInfo: { name: 'nvisor-probe', version: '1.0.0' },
+            },
+          }),
+          signal: controller.signal,
+        });
+        return res.json({
+          ...base,
+          reachable: upstream.ok,
+          probeError: upstream.ok ? null : `HTTP ${upstream.status}`,
+        });
+      } catch (err) {
+        return res.json({
+          ...base,
+          reachable: false,
+          probeError: err instanceof Error ? err.message : 'Gateway inacessível',
+        });
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    return res.json(base);
   });
 
   app.post('/api/mcp/config', (req, res) => {

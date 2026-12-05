@@ -1,13 +1,17 @@
 import { useMemo, useState } from 'react';
 import { GitCompare, Info } from 'lucide-react';
 import type {
+  CapturedErrorEvent,
   ChunkStatus,
+  GitCommitNode,
   IntermediateCommitProposal,
   TemporalErrorTrace,
   WorkspaceSnapshot,
 } from '../types/nexus';
 import { eventTypeLabel, formatDateTime, formatShortDate } from '../utils/formatters';
+import { buildTemporalTraceFromCapturedError } from '../utils/gitCausalGraph';
 import { compareEntityVersions } from '../utils/nexusDiff';
+import { GitTreeTimeline } from './visuals/GitTreeTimeline';
 import { TemporalTimelinePanel } from './visuals/TemporalTimelinePanel';
 
 interface HistoryViewProps {
@@ -21,6 +25,8 @@ interface HistoryViewProps {
   appliedProposals: Record<string, IntermediateCommitProposal>;
   onApplyProposal: (traceId: string, proposal: IntermediateCommitProposal) => void;
   onMitigateChunk: (chunkId: string) => void;
+  gitCommits: GitCommitNode[];
+  capturedErrors: CapturedErrorEvent[];
 }
 
 export function HistoryView({
@@ -34,7 +40,20 @@ export function HistoryView({
   appliedProposals,
   onApplyProposal,
   onMitigateChunk,
+  gitCommits,
+  capturedErrors,
 }: HistoryViewProps) {
+  const combinedTraces = useMemo(() => {
+    const errorTraces = capturedErrors.map((err) =>
+      buildTemporalTraceFromCapturedError(err, gitCommits),
+    );
+    return [...errorTraces, ...traces];
+  }, [capturedErrors, gitCommits, traces]);
+
+  const activeTrace = useMemo(
+    () => combinedTraces.find((t) => t.id === selectedTraceId) || combinedTraces[0] || null,
+    [combinedTraces, selectedTraceId],
+  );
   const entitiesWithSnapshots = useMemo(() => {
     const ids = new Set(workspace.snapshots.map((s) => s.entityId));
     return workspace.entities.filter((e) => ids.has(e.id));
@@ -97,7 +116,7 @@ export function HistoryView({
 
       {/* Causal Time Machine + Minimum Necessary Change */}
       <TemporalTimelinePanel
-        traces={traces}
+        traces={combinedTraces}
         selectedTraceId={selectedTraceId}
         onSelectTraceId={onSelectTraceId}
         chunkStatuses={chunkStatuses}
@@ -105,6 +124,19 @@ export function HistoryView({
         mode={workspace.mode}
         onApplyProposal={onApplyProposal}
         onMitigateChunk={onMitigateChunk}
+      />
+
+      {/* Navigable Git DAG & AST Tree Diff Timeline */}
+      <GitTreeTimeline
+        baseCommits={gitCommits}
+        appliedProposals={appliedProposals}
+        highlightedCommitHash={activeTrace?.culpritVersionId}
+        onSelectCommitChunk={(chkId) => {
+          const match = combinedTraces.find(
+            (t) => t.culpritChunkId === chkId || t.affectedChunkIds.includes(chkId),
+          );
+          if (match) onSelectTraceId(match.id);
+        }}
       />
 
       {/* State Comparison Section */}
