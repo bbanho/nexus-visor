@@ -3,6 +3,7 @@ import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { GoogleGenAI, Type } from '@google/genai';
 import { createServer as createViteServer } from 'vite';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -27,7 +28,82 @@ interface RuntimeGatewayConfig {
   toolBindings: ToolBindings;
 }
 
+interface PersistedNvisorState {
+  depth: 'simple' | 'layers' | 'topology';
+  theme: 'dark' | 'light';
+  readingRelief: boolean;
+  chunkStatuses: Record<string, 'pending' | 'processing' | 'processed' | 'culprit' | 'mitigated'>;
+  appliedProposals: Record<string, unknown>;
+  updatedAt: string;
+}
+
 const VALID_TRANSPORTS: McpTransport[] = ['streamable-http', 'http-jsonrpc', 'sse'];
+const VALID_DEPTHS = new Set(['simple', 'layers', 'topology']);
+const VALID_THEMES = new Set(['dark', 'light']);
+const VALID_CHUNK_STATUSES = new Set([
+  'pending',
+  'processing',
+  'processed',
+  'culprit',
+  'mitigated',
+]);
+
+const NVISOR_STATE_DIR = path.resolve(__dirname, '.data');
+const NVISOR_STATE_FILE = path.join(NVISOR_STATE_DIR, 'nvisor-state.json');
+
+function defaultNvisorState(): PersistedNvisorState {
+  return {
+    depth: 'simple',
+    theme: 'dark',
+    readingRelief: false,
+    chunkStatuses: {},
+    appliedProposals: {},
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+function readPersistedNvisorState(): PersistedNvisorState {
+  try {
+    if (!fs.existsSync(NVISOR_STATE_FILE)) {
+      return defaultNvisorState();
+    }
+    const raw = fs.readFileSync(NVISOR_STATE_FILE, 'utf-8');
+    const parsed = JSON.parse(raw) as Partial<PersistedNvisorState>;
+    return {
+      depth: VALID_DEPTHS.has(String(parsed.depth))
+        ? (parsed.depth as PersistedNvisorState['depth'])
+        : 'simple',
+      theme: VALID_THEMES.has(String(parsed.theme))
+        ? (parsed.theme as PersistedNvisorState['theme'])
+        : 'dark',
+      readingRelief: Boolean(parsed.readingRelief),
+      chunkStatuses:
+        parsed.chunkStatuses && typeof parsed.chunkStatuses === 'object'
+          ? parsed.chunkStatuses
+          : {},
+      appliedProposals:
+        parsed.appliedProposals && typeof parsed.appliedProposals === 'object'
+          ? parsed.appliedProposals
+          : {},
+      updatedAt:
+        typeof parsed.updatedAt === 'string'
+          ? parsed.updatedAt
+          : new Date().toISOString(),
+    };
+  } catch {
+    return defaultNvisorState();
+  }
+}
+
+function writePersistedNvisorState(next: PersistedNvisorState): PersistedNvisorState {
+  fs.mkdirSync(NVISOR_STATE_DIR, { recursive: true });
+  const stamped: PersistedNvisorState = {
+    ...next,
+    updatedAt: new Date().toISOString(),
+  };
+  fs.writeFileSync(NVISOR_STATE_FILE, JSON.stringify(stamped, null, 2), 'utf-8');
+  return stamped;
+}
 
 function sanitizeGatewayUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
@@ -86,6 +162,137 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/nvisor/state', (_req, res) => {
+    const state = readPersistedNvisorState();
+    res.json(state);
+  });
+
+  app.put('/api/nvisor/state', (req, res) => {
+    try {
+      const current = readPersistedNvisorState();
+      const body = req.body ?? {};
+      const next: PersistedNvisorState = { ...current };
+
+      if (typeof body.depth === 'string' && VALID_DEPTHS.has(body.depth)) {
+        next.depth = body.depth as PersistedNvisorState['depth'];
+      }
+      if (typeof body.theme === 'string' && VALID_THEMES.has(body.theme)) {
+        next.theme = body.theme as PersistedNvisorState['theme'];
+      }
+      if (typeof body.readingRelief === 'boolean') {
+        next.readingRelief = body.readingRelief;
+      }
+      if (body.chunkStatuses && typeof body.chunkStatuses === 'object') {
+        const cleanedStatuses: PersistedNvisorState['chunkStatuses'] = {};
+        for (const [k, v] of Object.entries(body.chunkStatuses)) {
+          if (typeof v === 'string' && VALID_CHUNK_STATUSES.has(v)) {
+            cleanedStatuses[k] = v as PersistedNvisorState['chunkStatuses'][string];
+          }
+        }
+        next.chunkStatuses = cleanedStatuses;
+      }
+      if (body.appliedProposals && typeof body.appliedProposals === 'object') {
+        next.appliedProposals = body.appliedProposals as Record<string, unknown>;
+      }
+
+      const saved = writePersistedNvisorState(next);
+      return res.json(saved);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error ? err.message : 'Falha ao persistir estado do nvisor.',
+      });
+    }
+  });
+
+  app.post('/api/nexus/suggest-intervention', async (req, res) => {
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(503).json({
+        ok: false,
+        errorCode: 'GEMINI_UNCONFIGURED',
+        message:
+          'GEMINI_API_KEY não configurada no servidor (Settings > Secrets). O cálculo determinístico local continua disponível.',
+      });
+    }
+
+    const body = req.body ?? {};
+    const traceTitle = typeof body.traceTitle === 'string' ? body.traceTitle.trim() : '';
+    const symptom = typeof body.symptom === 'string' ? body.symptom.trim() : '';
+    const culpritChunkId = typeof body.culpritChunkId === 'string' ? body.culpritChunkId.trim() : '';
+    const patchBefore = typeof body.patchBefore === 'string' ? body.patchBefore : '';
+    const baseProposal = typeof body.baseProposal === 'string' ? body.baseProposal : '';
+
+    if (!traceTitle || !culpritChunkId) {
+      return res.status(400).json({
+        ok: false,
+        errorCode: 'INVALID_REQUEST',
+        message: 'Informe traceTitle e culpritChunkId para refinar o commit intermediário.',
+      });
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          },
+        },
+      });
+
+      const prompt = [
+        'Você é um engenheiro de sistemas analisando um rastreio causal no NEXUS (nvisor).',
+        'Aplique o princípio da Mudança Mínima Necessária (MNC, "O Fim da Eternidade"): proponha um commit intermediário cirúrgico entre a versão saudável anterior e a versão culpada, preservando os chunks seguintes sem rollback global destrutivo.',
+        `Erro observado: ${traceTitle}`,
+        `Sintoma: ${symptom}`,
+        `Chunk culpado: ${culpritChunkId}`,
+        `Código/Contrato anterior:\n${patchBefore}`,
+        `Proposta determinística base:\n${baseProposal}`,
+        'Retorne JSON estrito em português do Brasil com summary (1 frase clara), patchAfter (código ou contrato mínimo corrigido) e rationale (explicando como evita a cascata preservando invariantes).',
+      ].join('\n\n');
+
+      const response = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: prompt,
+        config: {
+          responseMimeType: 'application/json',
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              summary: { type: Type.STRING },
+              patchAfter: { type: Type.STRING },
+              rationale: { type: Type.STRING },
+            },
+            required: ['summary', 'patchAfter', 'rationale'],
+          },
+        },
+      });
+
+      const rawText = (response.text ?? '{}').trim();
+      const parsed = JSON.parse(rawText) as {
+        summary?: string;
+        patchAfter?: string;
+        rationale?: string;
+      };
+
+      return res.json({
+        ok: true,
+        model: 'gemini-4-hydrogen',
+        summary: parsed.summary || 'Refinamento MNC concluído.',
+        patchAfter: parsed.patchAfter || baseProposal,
+        rationale: parsed.rationale || '',
+      });
+    } catch (err) {
+      const message =
+        err instanceof Error ? err.message : 'Erro ao consultar Gemini no servidor.';
+      return res.status(502).json({
+        ok: false,
+        errorCode: 'GEMINI_UPSTREAM_ERROR',
+        message,
+      });
+    }
+  });
 
   app.get('/api/mcp/status', (_req, res) => {
     res.json({
@@ -329,7 +536,7 @@ async function startServer() {
   }
 
   app.listen(PORT, '0.0.0.0', () => {
-    console.log(`NEXUS Explorer server listening on http://0.0.0.0:${PORT}`);
+    console.log(`nvisor (nexus-visor) server listening on http://0.0.0.0:${PORT}`);
   });
 }
 

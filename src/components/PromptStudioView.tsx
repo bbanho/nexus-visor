@@ -118,25 +118,24 @@ export function PromptStudioView({
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900">
+        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
           Prompt Studio · gateway-MCP → NEXUS → Prompt
         </h1>
-        <p className="mt-1 text-sm text-slate-600">
+        <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
           Envie o objetivo ao gateway-MCP para que o NEXUS recupere contexto estrutural e gere ou refine um prompt auditável.
         </p>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        {/* Left: Request Form */}
         <form
           onSubmit={handleSubmit}
-          className="lg:col-span-5 rounded-xl border border-slate-200 bg-white p-5 space-y-4"
+          className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-5 space-y-4"
         >
-          <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-sm font-semibold text-slate-900">
+          <div className="border-b border-slate-100 dark:border-[#26334D] pb-3">
+            <h2 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
               Solicitação ao NEXUS via gateway-MCP
             </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <p className="text-xs text-slate-500 dark:text-[#93A4BE] mt-0.5">
               {workspace.mode === 'demo'
                 ? 'Executará simulação explícita usando o catálogo demonstrativo.'
                 : gatewayStatus.toolBindings.promptStudio
@@ -148,7 +147,7 @@ export function PromptStudioView({
           <div>
             <label
               htmlFor="ps-objective"
-              className="block text-xs font-medium text-slate-800 mb-1"
+              className="block text-xs font-medium text-slate-800 dark:text-[#DCE4F0] mb-1"
             >
               Objetivo desejado *
             </label>
@@ -159,14 +158,14 @@ export function PromptStudioView({
               value={objective}
               onChange={(e) => setObjective(e.target.value)}
               placeholder="Ex: Revisar o fluxo de liquidação garantindo idempotência e tratamento seguro de retentativas..."
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-3 py-2 text-sm text-slate-900 dark:text-[#DCE4F0]"
             />
           </div>
 
           <div>
             <label
               htmlFor="ps-context"
-              className="block text-xs font-medium text-slate-800 mb-1"
+              className="block text-xs font-medium text-slate-800 dark:text-[#DCE4F0] mb-1"
             >
               Contexto adicional / entidades de interesse
             </label>
@@ -176,7 +175,7 @@ export function PromptStudioView({
               value={context}
               onChange={(e) => setContext(e.target.value)}
               placeholder="Ex: Serviços de checkout, retryPolicy.ts, ADR-004..."
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-3 py-2 text-sm text-slate-900 dark:text-[#DCE4F0]"
             />
           </div>
 
@@ -184,7 +183,7 @@ export function PromptStudioView({
             <div>
               <label
                 htmlFor="ps-scope"
-                className="block text-xs font-medium text-slate-800 mb-1"
+                className="block text-xs font-medium text-slate-800 dark:text-[#DCE4F0] mb-1"
               >
                 Escopo
               </label>
@@ -192,7 +191,7 @@ export function PromptStudioView({
                 id="ps-scope"
                 value={scope}
                 onChange={(e) => setScope(e.target.value)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-2 text-xs text-slate-900 dark:text-[#DCE4F0]"
               >
                 <option value="all">Todos os projetos</option>
                 {filters.projects.map((p) => (
@@ -211,7 +210,7 @@ export function PromptStudioView({
             <div>
               <label
                 htmlFor="ps-format"
-                className="block text-xs font-medium text-slate-800 mb-1"
+                className="block text-xs font-medium text-slate-800 dark:text-[#DCE4F0] mb-1"
               >
                 Formato de saída
               </label>
@@ -219,7 +218,7 @@ export function PromptStudioView({
                 id="ps-format"
                 value={format}
                 onChange={(e) => setFormat(e.target.value as PromptFormat)}
-                className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-2 text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-2 text-xs text-slate-900 dark:text-[#DCE4F0]"
               >
                 <option value="structured_instruction">Instrução estruturada</option>
                 <option value="technical_plan">Plano técnico</option>
@@ -230,10 +229,10 @@ export function PromptStudioView({
           </div>
 
           <div>
-            <span className="block text-xs font-medium text-slate-800 mb-1.5">
+            <span className="block text-xs font-medium text-slate-800 dark:text-[#DCE4F0] mb-1.5">
               Nível de detalhe
             </span>
-            <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-slate-100 p-1">
+            <div className="grid grid-cols-3 gap-1.5 rounded-lg bg-slate-100 dark:bg-[#0B111E] p-1 border border-slate-200 dark:border-[#26334D]">
               {(
                 [
                   ['concise', 'Conciso'],
@@ -247,8 +246,8 @@ export function PromptStudioView({
                   onClick={() => setDetailLevel(val)}
                   className={`rounded-md py-1.5 text-xs font-medium transition-colors ${
                     detailLevel === val
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
+                      ? 'bg-white dark:bg-[#172236] text-slate-900 dark:text-[#DCE4F0] shadow-xs'
+                      : 'text-slate-600 dark:text-[#93A4BE] hover:text-slate-900 dark:hover:text-[#DCE4F0]'
                   }`}
                 >
                   {label}
@@ -260,7 +259,7 @@ export function PromptStudioView({
           <div>
             <label
               htmlFor="ps-constraints"
-              className="block text-xs font-medium text-slate-800 mb-1"
+              className="block text-xs font-medium text-slate-800 dark:text-[#DCE4F0] mb-1"
             >
               Restrições
             </label>
@@ -270,14 +269,14 @@ export function PromptStudioView({
               value={constraints}
               onChange={(e) => setConstraints(e.target.value)}
               placeholder="Ex: Não inventar endpoints; manter compatibilidade retroativa"
-              className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-3 py-2 text-xs text-slate-900 dark:text-[#DCE4F0]"
             />
           </div>
 
           {submitError && (
             <div
               role="alert"
-              className="rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-800"
+              className="rounded-lg border border-red-200 dark:border-[#F87171]/50 bg-red-50 dark:bg-[#172236] p-3 text-xs text-red-800 dark:text-[#F87171]"
             >
               <strong className="font-semibold block">
                 Chamada ao gateway-MCP falhou
@@ -289,7 +288,7 @@ export function PromptStudioView({
           <button
             type="submit"
             disabled={submitting || !objective.trim()}
-            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+            className="w-full inline-flex items-center justify-center gap-2 rounded-lg bg-blue-700 px-4 py-2.5 text-sm font-medium text-white hover:bg-blue-800 disabled:opacity-50"
           >
             <Send className="w-4 h-4" aria-hidden="true" />
             <span>
@@ -300,41 +299,39 @@ export function PromptStudioView({
           </button>
         </form>
 
-        {/* Right: Result, Provenance & History */}
         <div className="lg:col-span-7 space-y-5">
           {!activeRecord ? (
-            <div className="rounded-xl border border-slate-200 bg-white p-8 text-center space-y-2">
-              <Sparkles className="w-6 h-6 text-slate-400 mx-auto" aria-hidden="true" />
-              <h2 className="text-sm font-semibold text-slate-900">
+            <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-8 text-center space-y-2">
+              <Sparkles className="w-6 h-6 text-slate-400 dark:text-[#93A4BE] mx-auto" aria-hidden="true" />
+              <h2 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
                 Nenhum prompt gerado nesta sessão
               </h2>
-              <p className="text-xs text-slate-600 max-w-md mx-auto">
+              <p className="text-xs text-slate-600 dark:text-[#93A4BE] max-w-md mx-auto">
                 Preencha o objetivo à esquerda e clique em &ldquo;Gerar prompt via NEXUS&rdquo; para acompanhar o fluxo gateway-MCP → NEXUS e revisar o texto resultante.
               </p>
             </div>
           ) : (
-            <section className="rounded-xl border border-slate-200 bg-white p-5 space-y-5">
-              {/* Pipeline Execution Provenance */}
-              <div className="space-y-2 border-b border-slate-100 pb-4">
+            <section className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-5 space-y-5">
+              <div className="space-y-2 border-b border-slate-100 dark:border-[#26334D] pb-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex items-center gap-2 text-xs">
                     {activeRecord.origin === 'nexus_model' ? (
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-blue-800">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-blue-800 dark:text-[#60A5FA]">
                         <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Gerado pelo NEXUS (modelo)</span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800">
+                      <span className="inline-flex items-center gap-1.5 font-semibold text-amber-800 dark:text-[#E5A033]">
                         <UserCheck className="w-3.5 h-3.5" aria-hidden="true" />
                         <span>Editado pelo usuário</span>
                       </span>
                     )}
-                    <span aria-hidden="true" className="text-slate-300">·</span>
-                    <span className="text-slate-500">
+                    <span aria-hidden="true" className="text-slate-300 dark:text-[#26334D]">·</span>
+                    <span className="text-slate-500 dark:text-[#93A4BE]">
                       {activeRecord.mode === 'demo' ? 'Modo Demonstração' : 'Gateway Real'}
                     </span>
-                    <span aria-hidden="true" className="text-slate-300">·</span>
-                    <span className="font-mono tabular-nums text-slate-500">
+                    <span aria-hidden="true" className="text-slate-300 dark:text-[#26334D]">·</span>
+                    <span className="font-mono tabular-nums text-slate-500 dark:text-[#93A4BE]">
                       {formatDateTime(activeRecord.createdAt)}
                     </span>
                   </div>
@@ -344,7 +341,7 @@ export function PromptStudioView({
                       <button
                         type="button"
                         onClick={() => onRestoreOriginalPrompt(activeRecord.id)}
-                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                        className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-[#DCE4F0]"
                       >
                         <RotateCcw className="w-3 h-3" aria-hidden="true" />
                         <span>Restaurar original</span>
@@ -353,11 +350,11 @@ export function PromptStudioView({
                     <button
                       type="button"
                       onClick={() => void handleCopy()}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-[#DCE4F0]"
                     >
                       {copied ? (
                         <>
-                          <Check className="w-3.5 h-3.5 text-emerald-700" aria-hidden="true" />
+                          <Check className="w-3.5 h-3.5 text-emerald-700 dark:text-[#34D399]" aria-hidden="true" />
                           <span>Copiado</span>
                         </>
                       ) : (
@@ -371,7 +368,7 @@ export function PromptStudioView({
                       type="button"
                       disabled={submitting}
                       onClick={handleSubmit}
-                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 disabled:opacity-50"
+                      className="inline-flex items-center gap-1 rounded-md border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-[#DCE4F0] disabled:opacity-50"
                     >
                       <RefreshCw className="w-3 h-3" aria-hidden="true" />
                       <span>Regenerar</span>
@@ -379,30 +376,28 @@ export function PromptStudioView({
                   </div>
                 </div>
 
-                {/* Pipeline Steps */}
                 <ol className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-2">
                   {activeRecord.pipelineSteps.map((step, idx) => (
                     <li
                       key={idx}
-                      className="rounded-lg border border-slate-200 bg-slate-50 px-3 py-2 text-xs"
+                      className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-3 py-2 text-xs"
                     >
-                      <div className="font-semibold text-slate-900">
+                      <div className="font-semibold text-slate-900 dark:text-[#DCE4F0]">
                         {idx + 1}. {step.step}
                       </div>
-                      <div className="text-slate-600 mt-0.5">{step.detail}</div>
+                      <div className="text-slate-600 dark:text-[#93A4BE] mt-0.5">{step.detail}</div>
                     </li>
                   ))}
                 </ol>
               </div>
 
-              {/* Warnings */}
               {activeRecord.warnings.length > 0 && (
-                <div className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-1">
-                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900">
-                    <AlertTriangle className="w-3.5 h-3.5 text-amber-700" aria-hidden="true" />
+                <div className="rounded-lg border border-amber-200 dark:border-[#E5A033]/50 bg-amber-50 dark:bg-[#172236] p-3 space-y-1">
+                  <div className="flex items-center gap-1.5 text-xs font-semibold text-amber-900 dark:text-[#E5A033]">
+                    <AlertTriangle className="w-3.5 h-3.5" aria-hidden="true" />
                     <span>Avisos de contexto e proveniência</span>
                   </div>
-                  <ul className="list-disc pl-5 text-xs text-amber-900 space-y-0.5">
+                  <ul className="list-disc pl-5 text-xs text-amber-900 dark:text-[#DCE4F0] space-y-0.5">
                     {activeRecord.warnings.map((w, idx) => (
                       <li key={idx}>{w}</li>
                     ))}
@@ -410,11 +405,10 @@ export function PromptStudioView({
                 </div>
               )}
 
-              {/* Editable Prompt Area */}
               <div>
                 <label
                   htmlFor="ps-result-editor"
-                  className="block text-xs font-medium text-slate-700 mb-1.5"
+                  className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1.5"
                 >
                   Prompt resultante (editável diretamente — alterações atualizam o marcador de autoria)
                 </label>
@@ -425,17 +419,16 @@ export function PromptStudioView({
                   onChange={(e) =>
                     onUpdateEditedPrompt(activeRecord.id, e.target.value)
                   }
-                  className="w-full rounded-lg border border-slate-300 bg-slate-50 p-3.5 text-xs font-mono text-slate-900 leading-relaxed focus:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                  className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3.5 text-xs font-mono text-slate-900 dark:text-[#DCE4F0] leading-relaxed"
                 />
               </div>
 
-              {/* Sources */}
               <div>
-                <h3 className="text-xs font-semibold text-slate-600 mb-2">
+                <h3 className="text-xs font-semibold text-slate-600 dark:text-[#93A4BE] mb-2">
                   Fontes e contexto recuperados ({activeRecord.sources.length})
                 </h3>
                 {activeRecord.sources.length === 0 ? (
-                  <p className="text-xs text-slate-500">
+                  <p className="text-xs text-slate-500 dark:text-[#93A4BE]">
                     Nenhuma fonte estrutural vinculada neste registro.
                   </p>
                 ) : (
@@ -445,12 +438,12 @@ export function PromptStudioView({
                         <button
                           type="button"
                           onClick={() => onOpenEntity(src.id)}
-                          className="w-full text-left rounded-lg border border-slate-200 px-3 py-2 hover:bg-slate-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-600"
+                          className="w-full text-left rounded-lg border border-slate-200 dark:border-[#26334D] px-3 py-2 hover:bg-slate-50 dark:hover:bg-[#172236] transition-colors"
                         >
-                          <div className="text-xs font-semibold text-blue-700 truncate">
+                          <div className="text-xs font-semibold text-blue-700 dark:text-[#60A5FA] truncate">
                             {src.label}
                           </div>
-                          <div className="text-xs font-mono text-slate-500 truncate mt-0.5">
+                          <div className="text-xs font-mono text-slate-500 dark:text-[#93A4BE] truncate mt-0.5">
                             {src.path}
                           </div>
                         </button>
@@ -462,13 +455,12 @@ export function PromptStudioView({
             </section>
           )}
 
-          {/* Prompt History */}
           {history.length > 0 && (
-            <section className="rounded-xl border border-slate-200 bg-white">
-              <div className="border-b border-slate-200 px-4 py-3 text-xs font-semibold text-slate-700">
+            <section className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B]">
+              <div className="border-b border-slate-200 dark:border-[#26334D] px-4 py-3 text-xs font-semibold text-slate-700 dark:text-[#DCE4F0]">
                 Histórico de prompts ({history.length})
               </div>
-              <ul className="divide-y divide-slate-100 max-h-56 overflow-y-auto">
+              <ul className="divide-y divide-slate-100 dark:divide-[#26334D] max-h-56 overflow-y-auto">
                 {history.map((item) => (
                   <li key={item.id}>
                     <button
@@ -476,19 +468,19 @@ export function PromptStudioView({
                       onClick={() => setActiveRecordId(item.id)}
                       className={`w-full text-left px-4 py-2.5 text-xs transition-colors ${
                         activeRecord?.id === item.id
-                          ? 'bg-blue-50/70'
-                          : 'hover:bg-slate-50'
+                          ? 'bg-blue-50/70 dark:bg-[#172236]'
+                          : 'hover:bg-slate-50 dark:hover:bg-[#172236]'
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-slate-900 truncate">
+                        <span className="font-medium text-slate-900 dark:text-[#DCE4F0] truncate">
                           {item.request.objective}
                         </span>
-                        <span className="font-mono tabular-nums text-slate-500 shrink-0">
+                        <span className="font-mono tabular-nums text-slate-500 dark:text-[#93A4BE] shrink-0">
                           {formatDateTime(item.createdAt)}
                         </span>
                       </div>
-                      <div className="text-slate-500 mt-0.5">
+                      <div className="text-slate-500 dark:text-[#93A4BE] mt-0.5">
                         {item.origin === 'user_edited'
                           ? 'Editado pelo usuário'
                           : 'Gerado pelo NEXUS'}{' '}

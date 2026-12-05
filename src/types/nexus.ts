@@ -9,6 +9,12 @@ export type ConnectionState =
 
 export type McpTransport = 'streamable-http' | 'http-jsonrpc' | 'sse';
 
+export type NvisorDepthMode = 'simple' | 'layers' | 'topology';
+export type NvisorThemeMode = 'dark' | 'light';
+export type MemoryLayer = 'T1' | 'T2' | 'T3' | 'T4';
+export type ChunkStatus = 'pending' | 'processing' | 'processed' | 'culprit' | 'mitigated';
+export type HideThoughtsState = 'none' | 'true' | 'false';
+
 export interface ToolBindings {
   search?: string;
   entityDetail?: string;
@@ -125,6 +131,108 @@ export interface NexusInsight {
   modelInterpretation: string;
   confidenceNote?: string;
   relatedEntityIds: string[];
+}
+
+export interface ChunkTopologyMetrics {
+  beraTau: number;
+  hamiltonianStress: number;
+  ricciCurvature: number;
+  banachGamma: number;
+  spectralEntropy: number;
+}
+
+export interface NexusChunk {
+  id: string;
+  docId: string;
+  docTitle: string;
+  docCategory: 'Espectral' | 'Topologia' | 'Arquitetura' | 'Schema-Quanta' | 'ADRs';
+  chunkIndex: number;
+  title: string;
+  sha256: string;
+  layer: MemoryLayer;
+  levelId: 'L0' | 'L1' | 'L2' | 'L3' | 'L4';
+  defaultStatus: ChunkStatus;
+  tokens: number;
+  dependencies: string[];
+  topology: ChunkTopologyMetrics;
+  excerpt: string;
+}
+
+export interface TemporalVersionNode {
+  versionId: string;
+  timestamp: string;
+  label: string;
+  chunkId: string;
+  isCulprit: boolean;
+  isHealthyBaseline: boolean;
+  hamiltonianDelta: number;
+  annihilationVector: string;
+  summary: string;
+}
+
+export interface IntermediateCommitProposal {
+  id: string;
+  traceId: string;
+  insertedBetween: [string, string];
+  culpritChunkId: string;
+  culpritVersionId: string;
+  summary: string;
+  patchBefore: string;
+  patchAfter: string;
+  preservedChunkCount: number;
+  contaminatedAvoidedCount: number;
+  refinementSource: 'deterministic' | 'mcp' | 'gemini';
+  refinedNotes?: string;
+  appliedAt?: string;
+}
+
+export interface TemporalErrorTrace {
+  id: string;
+  title: string;
+  observedSymptom: string;
+  layer: MemoryLayer;
+  severity: 'high' | 'medium';
+  detectedAt: string;
+  culpritChunkId: string;
+  culpritVersionId: string;
+  baselineVersionId: string;
+  affectedChunkIds: string[];
+  versions: TemporalVersionNode[];
+  defaultProposal: IntermediateCommitProposal;
+}
+
+export interface PersistedNvisorState {
+  depth: NvisorDepthMode;
+  theme: NvisorThemeMode;
+  readingRelief: boolean;
+  chunkStatuses: Record<string, ChunkStatus>;
+  appliedProposals: Record<string, IntermediateCommitProposal>;
+  updatedAt: string;
+}
+
+export interface KnowledgeRadarSector {
+  id: string;
+  axis: string;
+  agentADelta: number;
+  agentBDelta: number;
+  epsilonLimit: number;
+  epistemicHole: boolean;
+}
+
+export interface IrMappingTuple {
+  srcPath: string;
+  dstPath: string;
+  fwdOp: string;
+  invOp: string;
+}
+
+export interface QuantaWalkNode {
+  key: string;
+  type: string;
+  depth: 1 | 2 | 3;
+  relation: 'root' | 'part_of' | 'semantic_bridge' | 'governs';
+  targetLabel: string;
+  nullableEliminated: number;
 }
 
 export type PromptDetailLevel = 'concise' | 'balanced' | 'exhaustive';
