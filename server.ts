@@ -302,11 +302,6 @@ async function startServer() {
     try {
       const ai = new GoogleGenAI({
         apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
       });
 
       const config: Record<string, unknown> = {};
@@ -413,11 +408,6 @@ async function startServer() {
     try {
       const ai = new GoogleGenAI({
         apiKey,
-        httpOptions: {
-          headers: {
-            'User-Agent': 'aistudio-build',
-          },
-        },
       });
 
       const prompt = [
