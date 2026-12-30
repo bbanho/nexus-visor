@@ -5,22 +5,26 @@ import {
   Compass,
   Eye,
   GitCompare,
+  Kanban,
   Layers,
   Lightbulb,
   Menu,
   Moon,
+  Network,
   Server,
   Sparkles,
   Sun,
   X,
 } from 'lucide-react';
 import { AbstractionsView } from './components/AbstractionsView';
+import { ContextComposerView } from './components/ContextComposerView';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { ExploreView } from './components/ExploreView';
 import { GatewayConfigModal } from './components/GatewayConfigModal';
 import { HistoryView } from './components/HistoryView';
 import { InsightsView } from './components/InsightsView';
 import { OverviewView } from './components/OverviewView';
+import { PipelineBoardView } from './components/PipelineBoardView';
 import { PromptStudioView } from './components/PromptStudioView';
 import { StatusIndicator } from './components/StatusIndicator';
 import {
@@ -77,6 +81,8 @@ import { mergePersistedNvisorState } from './utils/causalEngine';
 
 type NavTab =
   | 'overview'
+  | 'pipeline'
+  | 'context'
   | 'explore'
   | 'abstractions'
   | 'history'
@@ -90,17 +96,13 @@ const NAV_ITEMS: {
   icon: typeof Activity;
 }[] = [
   { id: 'overview', label: 'Visão geral', shortTitle: 'Visão geral', icon: Activity },
+  { id: 'pipeline', label: 'Pipeline (Kanban)', shortTitle: 'Pipeline', icon: Kanban },
+  { id: 'context', label: 'Contexto', shortTitle: 'Contexto', icon: Network },
   { id: 'explore', label: 'Explorar', shortTitle: 'Explorar', icon: Compass },
-  { id: 'abstractions', label: 'Abstrações', shortTitle: 'Abstrações', icon: Layers },
-  { id: 'history', label: 'Histórico', shortTitle: 'Histórico e evolução', icon: GitCompare },
-  { id: 'insights', label: 'Insights', shortTitle: 'Insights', icon: Lightbulb },
+  { id: 'abstractions', label: 'Taxonomia & Camadas', shortTitle: 'Taxonomia', icon: Layers },
+  { id: 'history', label: 'Histórico (T6)', shortTitle: 'Histórico', icon: GitCompare },
+  { id: 'insights', label: 'Reflections (L3)', shortTitle: 'Reflections', icon: Lightbulb },
   { id: 'prompt-studio', label: 'Prompt Studio', shortTitle: 'Prompt Studio', icon: Sparkles },
-];
-
-const DEPTH_OPTIONS: { id: NvisorDepthMode; label: string; shortLabel: string }[] = [
-  { id: 'simple', label: 'Simples', shortLabel: 'Simples' },
-  { id: 'layers', label: 'Camadas (T1–T4)', shortLabel: 'Camadas' },
-  { id: 'topology', label: 'Rigor Topológico', shortLabel: 'Topológico' },
 ];
 
 const INITIAL_GATEWAY_STATUS: GatewayStatusInfo = {
@@ -160,6 +162,7 @@ export default function App() {
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(
     () => workspace.entities[0]?.id || null,
   );
+  const [selectedTracePath, setSelectedTracePath] = useState<string>('');
   const [promptSeedEntity, setPromptSeedEntity] = useState<NexusEntity | null>(null);
   const [promptHistory, setPromptHistory] = useState<PromptStudioRecord[]>([]);
 
@@ -506,28 +509,12 @@ export default function App() {
     return () => controller.abort();
   }, [refreshWorkspace]);
 
-  // Moderate polling or SSE in live mode when explicitly enabled
+  // Moderate polling in live mode when explicitly enabled.
+  // FastMCP SSE (/sse) streams protocol messages, not dashboard change events,
+  // so avoid attaching EventSource('/api/mcp/events') to prevent refresh loops.
   useEffect(() => {
-    if (mode !== 'live' || !gatewayStatus.configured) return;
+    if (mode !== 'live' || !gatewayStatus.configured || !pollingEnabled) return;
 
-    if (gatewayStatus.transport === 'sse') {
-      const eventSource = new EventSource('/api/mcp/events');
-      eventSource.onmessage = () => {
-        void refreshWorkspace('live');
-      };
-      eventSource.onerror = () => {
-        setWorkspace((prev) => ({
-          ...prev,
-          connectionState: 'disconnected',
-          lastError:
-            'Stream SSE interrompido pelo gateway-MCP. Use "Atualizar agora" ou altere o transporte.',
-        }));
-        eventSource.close();
-      };
-      return () => eventSource.close();
-    }
-
-    if (!pollingEnabled) return;
     const interval = setInterval(() => {
       void refreshWorkspace('live');
     }, gatewayStatus.pollingIntervalMs);
@@ -536,7 +523,6 @@ export default function App() {
     mode,
     pollingEnabled,
     gatewayStatus.configured,
-    gatewayStatus.transport,
     gatewayStatus.pollingIntervalMs,
     refreshWorkspace,
   ]);
@@ -774,7 +760,21 @@ export default function App() {
 
   const openEntityInExplore = (entityId: string) => {
     setSelectedEntityId(entityId);
+    const match = workspace.entities.find((e) => e.id === entityId);
+    if (match?.path) setSelectedTracePath(match.path);
     setActiveTab('explore');
+  };
+
+  const openPathInExplore = (fsPath: string) => {
+    setSelectedTracePath(fsPath);
+    const match = workspace.entities.find((e) => e.path === fsPath);
+    if (match) setSelectedEntityId(match.id);
+    setActiveTab('explore');
+  };
+
+  const openPathInHistory = (fsPath: string) => {
+    setSelectedTracePath(fsPath);
+    setActiveTab('history');
   };
 
   const currentNavItem = NAV_ITEMS.find((n) => n.id === activeTab) || NAV_ITEMS[0];
@@ -836,37 +836,18 @@ export default function App() {
           </div>
         </header>
 
-        {/* Workspace Control Strip: Progressive Depth + Ergonomics (45° Keratoconus & Dark Mode) */}
+        {/* Workspace Control Strip: Ergonomics (45° Keratoconus & Dark Mode) */}
         <div className="border-b border-slate-200 dark:border-[#26334D] bg-slate-100/80 dark:bg-[#121A2B]/90 px-4 lg:px-6 py-2 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-semibold text-slate-700 dark:text-[#93A4BE] mr-1">
-              Profundidade:
-            </span>
-            <div
-              role="group"
-              aria-label="Profundidade de visualização"
-              className="inline-flex rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] p-0.5"
-            >
-              {DEPTH_OPTIONS.map((opt) => {
-                const active = depth === opt.id;
-                return (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    onClick={() => handleDepthChange(opt.id)}
-                    aria-pressed={active}
-                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors whitespace-nowrap ${
-                      active
-                        ? 'bg-slate-900 text-white dark:bg-[#60A5FA]/20 dark:text-[#DCE4F0] dark:border dark:border-[#60A5FA]/50'
-                        : 'text-slate-600 dark:text-[#93A4BE] hover:text-slate-900 dark:hover:text-[#DCE4F0]'
-                    }`}
-                  >
-                    <span className="hidden sm:inline">{opt.label}</span>
-                    <span className="sm:hidden">{opt.shortLabel}</span>
-                  </button>
-                );
-              })}
-            </div>
+          <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] text-slate-600 dark:text-[#93A4BE]">
+            <span>T1 Filesystem</span>
+            <span>·</span>
+            <span>T2 Postgres</span>
+            <span>·</span>
+            <span>T3 pgvector</span>
+            <span>·</span>
+            <span>T4 Grafo</span>
+            <span>·</span>
+            <span>T6 Versões</span>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
@@ -1029,48 +1010,44 @@ export default function App() {
                   gatewayStatus={gatewayStatus}
                   loading={loading}
                   pollingEnabled={pollingEnabled}
-                  depth={depth}
-                  chunks={DEMO_CHUNKS}
-                  chunkStatuses={chunkStatuses}
-                  savingState={savingState}
-                  axisFilter={axisFilter}
-                  onChangeAxisFilter={setAxisFilter}
-                  capturedErrors={capturedErrors}
-                  onTraceErrorInHistory={handleTraceCapturedErrorInHistory}
-                  onSimulateCapture={handleSimulateCapture}
-                  onClearCapturedErrors={handleClearCapturedErrors}
-                  onChangeChunkStatus={handleChangeChunkStatus}
-                  onInspectCulpritInTimeline={handleInspectCulpritInTimeline}
                   onTogglePolling={() => setPollingEnabled((v) => !v)}
                   onRefresh={() => void refreshWorkspace(mode)}
                   onOpenConfig={() => setConfigModalOpen(true)}
-                  onSelectEntity={openEntityInExplore}
+                  onOpenPathInExplore={openPathInExplore}
                   onNavigateTab={setActiveTab}
                   onExecuteTool={handleExecuteTool}
+                />
+              )}
+
+              {activeTab === 'pipeline' && (
+                <PipelineBoardView
+                  workspace={workspace}
+                  onOpenPathInExplore={openPathInExplore}
+                  onOpenPathInHistory={openPathInHistory}
+                />
+              )}
+
+              {activeTab === 'context' && (
+                <ContextComposerView
+                  workspace={workspace}
+                  onOpenPathInExplore={openPathInExplore}
+                  onOpenPathInHistory={openPathInHistory}
                 />
               )}
 
               {activeTab === 'explore' && (
                 <ExploreView
                   workspace={workspace}
+                  targetPath={selectedTracePath}
+                  onTargetPathChange={setSelectedTracePath}
                   selectedEntityId={selectedEntityId}
                   onSelectEntity={setSelectedEntityId}
-                  onOpenInAbstractions={(id) => {
-                    setSelectedEntityId(id);
-                    setActiveTab('abstractions');
-                  }}
-                  onOpenInHistory={(id) => {
-                    setSelectedEntityId(id);
-                    setActiveTab('history');
-                  }}
+                  onOpenInHistory={openPathInHistory}
                   onOpenInPromptStudio={(entity) => {
                     setPromptSeedEntity(entity);
                     setActiveTab('prompt-studio');
                   }}
                   onOpenGatewayConfig={() => setConfigModalOpen(true)}
-                  axisFilter={axisFilter}
-                  onChangeAxisFilter={setAxisFilter}
-                  dslConfig={dslConfig}
                   loading={loading}
                 />
               )}
@@ -1078,44 +1055,25 @@ export default function App() {
               {activeTab === 'abstractions' && (
                 <AbstractionsView
                   workspace={workspace}
-                  depth={depth}
-                  selectedEntityId={selectedEntityId}
-                  onSelectEntity={setSelectedEntityId}
-                  onOpenInExplore={openEntityInExplore}
-                  axisFilter={axisFilter}
-                  onChangeAxisFilter={setAxisFilter}
+                  onOpenPathInExplore={openPathInExplore}
                 />
               )}
 
               {activeTab === 'history' && (
                 <HistoryView
                   workspace={workspace}
-                  selectedEntityId={selectedEntityId}
-                  onSelectEntity={setSelectedEntityId}
-                  traces={DEMO_TEMPORAL_TRACES}
-                  selectedTraceId={selectedTraceId}
-                  onSelectTraceId={setSelectedTraceId}
-                  chunkStatuses={chunkStatuses}
-                  appliedProposals={appliedProposals}
-                  onApplyProposal={handleApplyProposal}
-                  onMitigateChunk={handleMitigateChunk}
-                  gitCommits={DEMO_GIT_COMMITS}
-                  capturedErrors={capturedErrors}
+                  targetPath={selectedTracePath}
+                  onTargetPathChange={setSelectedTracePath}
+                  onOpenPathInExplore={openPathInExplore}
+                  onExecuteTool={handleExecuteTool}
                 />
               )}
 
               {activeTab === 'insights' && (
                 <InsightsView
                   workspace={workspace}
-                  depth={depth}
-                  chunks={DEMO_CHUNKS}
-                  chunkStatuses={chunkStatuses}
-                  commits={DEMO_GIT_COMMITS}
-                  capturedErrors={capturedErrors}
-                  savedDocs={savedDocs}
-                  oauthAuthenticated={oauthHasToken}
-                  onSaveAnalyticalDoc={handleSaveAnalyticalDoc}
-                  onOpenEntity={openEntityInExplore}
+                  onOpenPathInExplore={openPathInExplore}
+                  onExecuteTool={handleExecuteTool}
                 />
               )}
 
