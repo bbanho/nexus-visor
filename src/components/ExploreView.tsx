@@ -1,752 +1,775 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ArrowDown,
   ArrowLeft,
-  ArrowLeftRight,
+  ArrowRight,
   ArrowUp,
-  Code2,
-  GitFork,
-  History,
+  ChevronLeft,
+  ChevronRight,
+  GitCompare,
+  Layers,
   Search,
-  Settings,
   Sparkles,
-  X,
 } from 'lucide-react';
+import { fetchEngineTrace } from '../services/nexusClient';
 import type {
-  AstTreeNodeSummary,
-  AxisFilterState,
-  DslConfigState,
+  EngineTraceChunkL0,
+  EngineTraceData,
   NexusEntity,
-  QueryModalitiesState,
-  VectorMetricMode,
   WorkspaceSnapshot,
 } from '../types/nexus';
-import { formatShortDate } from '../utils/formatters';
-import { executeCombinedQuery, getEntityAddress } from '../utils/hybridQueryEngine';
-import {
-  getAvailableFilters,
-  getHorizontalNeighbors,
-  getVerticalNeighbors,
-} from '../utils/nexusFilter';
-import { CentralAxisBar } from './visuals/CentralAxisBar';
 
 interface ExploreViewProps {
   workspace: WorkspaceSnapshot;
+  targetPath: string;
+  onTargetPathChange: (fsPath: string) => void;
   selectedEntityId: string | null;
   onSelectEntity: (entityId: string) => void;
-  onOpenInAbstractions: (entityId: string) => void;
-  onOpenInHistory: (entityId: string) => void;
+  onOpenInHistory: (fsPath: string) => void;
   onOpenInPromptStudio: (entity: NexusEntity) => void;
   onOpenGatewayConfig: () => void;
-  axisFilter: AxisFilterState;
-  onChangeAxisFilter: (next: AxisFilterState) => void;
-  dslConfig: DslConfigState;
   loading: boolean;
 }
 
-const HYBRID_PRESETS = [
-  {
-    id: 'retry-ast',
-    label: 'AST Retry + Backoff',
-    queryText: 'backoff exponencial jitter 4xx',
-    codeOrAstInput:
-      'export function nextBackoff(attempt, status) { if (status >= 400 && status < 500) return null; return 400 * (2 ** attempt); }',
-    metaSqlInput: 'TABLE code_artifacts(sql_uuid UUID PK, max_tentativas INT, jitter BOOL)',
-  },
-  {
-    id: 'quanta-sql',
-    label: 'Quanta JSONB + SQL',
-    queryText: 'idempotencia bloqueio distribuido ttl',
-    codeOrAstInput: 'async function acquireGuard(key, ttl) { return store.setNxPx(key, ttl); }',
-    metaSqlInput: 'TABLE quanta(k TEXT PK, v JSONB NOT NULL, ttl_horas INT)',
-  },
-  {
-    id: 'hmac-webhook',
-    label: 'Webhook HMAC + Replay',
-    queryText: 'assinatura webhook replay',
-    codeOrAstInput:
-      'function verifySignature(rawBody, sig, ts) { return timingSafeEqual(hmac(rawBody, ts), sig); }',
-    metaSqlInput: 'TABLE webhook_flows(sql_uuid UUID PK, janela_replay_seg INT)',
-  },
-];
+type LayerTab = 'l0' | 'l1' | 'l2' | 'l3' | 't4file';
 
-function AstMiniTree({ node, depth = 0 }: { node: AstTreeNodeSummary; depth?: number }) {
-  return (
-    <div style={{ paddingLeft: `${depth * 12}px` }} className="text-[11px] font-mono leading-relaxed">
-      <span className="text-blue-700 dark:text-[#60A5FA]">{node.kind}</span>{' '}
-      <span className="text-slate-700 dark:text-[#DCE4F0]">{node.label}</span>
-      {node.children.slice(0, 4).map((child) => (
-        <AstMiniTree key={child.id} node={child} depth={depth + 1} />
-      ))}
-    </div>
-  );
+interface NavBreadcrumb {
+  kind: 'blob' | 'chunk';
+  fsPath: string;
+  chunkIndex?: number | null;
+  chunkId?: string;
+}
+
+function baseName(fsPath: string): string {
+  const parts = fsPath.split('/').filter(Boolean);
+  return parts[parts.length - 1] || fsPath;
 }
 
 export function ExploreView({
   workspace,
-  selectedEntityId,
+  targetPath,
+  onTargetPathChange,
   onSelectEntity,
-  onOpenInAbstractions,
   onOpenInHistory,
   onOpenInPromptStudio,
   onOpenGatewayConfig,
-  axisFilter,
-  onChangeAxisFilter,
-  dslConfig,
-  loading,
+  loading: workspaceLoading,
 }: ExploreViewProps) {
-  const [query, setQuery] = useState('');
-  const [projectFilter, setProjectFilter] = useState('all');
-  const [hybridExpanded, setHybridExpanded] = useState(true);
-  const [codeOrAstInput, setCodeOrAstInput] = useState(HYBRID_PRESETS[0].codeOrAstInput);
-  const [metaSqlInput, setMetaSqlInput] = useState(HYBRID_PRESETS[0].metaSqlInput);
-  const [vectorMetric, setVectorMetric] = useState<VectorMetricMode>('cosine');
-  const [modalities, setModalities] = useState<QueryModalitiesState>({
-    naturalLanguage: true,
-    staticAst: true,
-    approxAst: true,
-    vectorSimilarity: true,
-    metaSql: true,
-  });
-  const [trail, setTrail] = useState<string[]>([]);
+  const [searchInput, setSearchInput] = useState(targetPath || '');
+  const [listFilter, setListFilter] = useState('');
+  const [trace, setTrace] = useState<EngineTraceData | null>(null);
+  const [traceLoading, setTraceLoading] = useState(false);
+  const [traceError, setTraceError] = useState<string | null>(null);
+  const [layerTab, setLayerTab] = useState<LayerTab>('l0');
+  const [selectedChunk, setSelectedChunk] = useState<EngineTraceChunkL0 | null>(null);
+  const [trail, setTrail] = useState<NavBreadcrumb[]>([]);
 
-  const filters = useMemo(
-    () => getAvailableFilters(workspace.entities),
-    [workspace.entities],
+  const loadTrace = useCallback(
+    async (pathOrId: string, opts?: { pushTrail?: boolean; resetChunk?: boolean }) => {
+      const q = pathOrId.trim();
+      if (!q) return;
+      const isUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(q);
+      setTraceLoading(true);
+      setTraceError(null);
+      if (opts?.resetChunk !== false) setSelectedChunk(null);
+      setSearchInput(q);
+      try {
+        const data = await fetchEngineTrace(
+          isUuid ? { blobId: q, depth: 'topology' } : { path: q, depth: 'topology' },
+        );
+        if (!data.ok) {
+          setTrace(null);
+          setTraceError(`Não encontrado no Postgres: "${q}"`);
+          return;
+        }
+        setTrace(data);
+        const resolvedPath = data.summary?.fs_path || data.blob?.fs_path || q;
+        onTargetPathChange(resolvedPath);
+        setSearchInput(resolvedPath);
+        if (data.blob?.id) onSelectEntity(data.blob.id);
+        if (opts?.pushTrail !== false) {
+          setTrail((prev) => {
+            const last = prev[prev.length - 1];
+            if (last && last.kind === 'blob' && last.fsPath === resolvedPath) return prev;
+            return [...prev.slice(-11), { kind: 'blob', fsPath: resolvedPath }];
+          });
+        }
+      } catch (err) {
+        setTrace(null);
+        setTraceError(err instanceof Error ? err.message : 'Falha ao consultar /api/engine/trace.');
+      } finally {
+        setTraceLoading(false);
+      }
+    },
+    [onTargetPathChange, onSelectEntity],
   );
 
-  const projectScopedEntities = useMemo(() => {
-    if (projectFilter === 'all') return workspace.entities;
-    return workspace.entities.filter((e) => e.project === projectFilter);
-  }, [workspace.entities, projectFilter]);
-
-  const hybridExecution = useMemo(
-    () =>
-      executeCombinedQuery(
-        projectScopedEntities,
-        {
-          queryText: query,
-          codeOrAstInput,
-          metaSqlInput,
-          modalities,
-          vectorMetric,
-          axisFilter,
-        },
-        dslConfig,
-      ),
-    [
-      projectScopedEntities,
-      query,
-      codeOrAstInput,
-      metaSqlInput,
-      modalities,
-      vectorMetric,
-      axisFilter,
-      dslConfig,
-    ],
-  );
-
-  const filtered = useMemo(
-    () => hybridExecution.results.map((r) => r.entity),
-    [hybridExecution.results],
-  );
-
-  const resultMap = useMemo(
-    () => new Map(hybridExecution.results.map((r) => [r.entity.id, r])),
-    [hybridExecution.results],
-  );
-
-  const selectedEntity = useMemo(() => {
-    if (selectedEntityId) {
-      return workspace.entities.find((e) => e.id === selectedEntityId) || null;
+  useEffect(() => {
+    if (workspace.mode !== 'live') return;
+    if (targetPath && trace?.summary?.fs_path !== targetPath) {
+      void loadTrace(targetPath, { pushTrail: true, resetChunk: true });
+    } else if (!targetPath && !trace && workspace.engineOverview?.recent_blobs?.[0]?.fs_path) {
+      void loadTrace(workspace.engineOverview.recent_blobs[0].fs_path, {
+        pushTrail: true,
+        resetChunk: true,
+      });
     }
-    return filtered[0] || null;
-  }, [workspace.entities, selectedEntityId, filtered]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [workspace.mode, targetPath]);
 
-  const selectedAddress = useMemo(
-    () => (selectedEntity ? getEntityAddress(selectedEntity) : null),
-    [selectedEntity],
-  );
-
-  const verticalNeighbors = useMemo(() => {
-    if (!selectedEntity) return { parents: [], children: [] };
-    return getVerticalNeighbors(selectedEntity, workspace.entities);
-  }, [selectedEntity, workspace.entities]);
-
-  const horizontalNeighbors = useMemo(() => {
-    if (!selectedEntity) return [];
-    return getHorizontalNeighbors(selectedEntity, workspace.entities);
-  }, [selectedEntity, workspace.entities]);
-
-  const handleJumpToNeighbor = (targetId: string) => {
-    if (selectedEntity && selectedEntity.id !== targetId) {
-      setTrail((prev) => [...prev.slice(-6), selectedEntity.id]);
+  const openChunk = (chunk: EngineTraceChunkL0) => {
+    const fsPath = trace?.summary?.fs_path || trace?.blob?.fs_path || '';
+    setSelectedChunk(chunk);
+    if (fsPath) {
+      setTrail((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.kind === 'chunk' && last.chunkId === chunk.id) return prev;
+        return [
+          ...prev.slice(-11),
+          { kind: 'chunk', fsPath, chunkIndex: chunk.chunk_index, chunkId: chunk.id },
+        ];
+      });
     }
-    onSelectEntity(targetId);
   };
 
-  const handleBack = () => {
-    if (trail.length === 0) return;
-    const prevId = trail[trail.length - 1];
-    setTrail((prev) => prev.slice(0, -1));
-    onSelectEntity(prevId);
+  const handleBackToParentBlob = () => {
+    setSelectedChunk(null);
+    const fsPath = trace?.summary?.fs_path || trace?.blob?.fs_path || '';
+    if (fsPath) {
+      setTrail((prev) => {
+        const last = prev[prev.length - 1];
+        if (last && last.kind === 'blob' && last.fsPath === fsPath) return prev;
+        return [...prev.slice(-11), { kind: 'blob', fsPath }];
+      });
+    }
   };
 
-  const toggleModality = (key: keyof QueryModalitiesState) => {
-    setModalities((prev) => ({ ...prev, [key]: !prev[key] }));
+  const handleGoBack = () => {
+    if (trail.length < 2) return;
+    const nextTrail = trail.slice(0, -1);
+    const prevItem = nextTrail[nextTrail.length - 1];
+    setTrail(nextTrail);
+    if (prevItem.kind === 'chunk' && trace?.summary?.fs_path === prevItem.fsPath) {
+      const found = (trace.layers?.l0 || []).find((c) => c.id === prevItem.chunkId) || null;
+      setSelectedChunk(found);
+      return;
+    }
+    void loadTrace(prevItem.fsPath, { pushTrail: false, resetChunk: true });
   };
 
-  const hasActiveFilters = query.trim() !== '' || projectFilter !== 'all';
+  const sidebarItems = useMemo(() => {
+    const items: Array<{ path: string; badge: string; failed?: boolean }> = [];
+    const seen = new Set<string>();
+    for (const b of workspace.engineOverview?.recent_blobs || []) {
+      if (!b.fs_path || seen.has(b.fs_path)) continue;
+      seen.add(b.fs_path);
+      items.push({ path: b.fs_path, badge: `v${b.version ?? 1}` });
+    }
+    for (const f of workspace.engineOverview?.queue?.failed || []) {
+      if (!f.fs_path || seen.has(f.fs_path)) continue;
+      seen.add(f.fs_path);
+      items.push({ path: f.fs_path, badge: 'failed', failed: true });
+    }
+    const q = listFilter.trim().toLowerCase();
+    if (!q) return items;
+    return items.filter((it) => it.path.toLowerCase().includes(q));
+  }, [workspace.engineOverview, listFilter]);
+
+  const l0Chunks = trace?.layers?.l0 || [];
+  const l1Items = trace?.layers?.l1 || [];
+  const l2Items = trace?.layers?.l2 || [];
+  const l4Items = trace?.layers?.l4 || [];
+  const outgoing = trace?.topology?.outgoing || [];
+  const incoming = trace?.topology?.incoming || [];
+  const reflections = trace?.topology?.reflections || [];
+
+  const selectedChunkPos = selectedChunk
+    ? l0Chunks.findIndex((c) => c.id === selectedChunk.id)
+    : -1;
+
+  const syntheticPromptEntity: NexusEntity | null = trace?.summary
+    ? {
+        id: trace.blob?.id || trace.summary.fs_path,
+        name: baseName(trace.summary.fs_path),
+        path: trace.summary.fs_path,
+        project: trace.blob?.project || 'nexus-platform',
+        type: 'arquivo',
+        levelId: trace.summary.l4_count > 0 ? 'T4-FILE' : trace.summary.l2_count > 0 ? 'L2' : trace.summary.l1_count > 0 ? 'L1' : 'L0',
+        levelLabel: trace.summary.l4_count > 0 ? 'T4 · File Node' : 'L0–L2',
+        levelOrder: trace.summary.l4_count > 0 ? 4 : 0,
+        updatedAt: trace.blob?.last_ingested_at || new Date().toISOString(),
+        summary: `stage=${trace.summary.stage} · L0:${trace.summary.l0_count} L1:${trace.summary.l1_count} L2:${trace.summary.l2_count} T4-FILE:${trace.summary.l4_count}`,
+        attributes: {},
+        relations: [],
+        sourceOrigin: 'live',
+      }
+    : null;
+
+  if (workspace.mode === 'demo') {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold text-slate-900 dark:text-[#DCE4F0]">
+          Explorador de Linhagem (Chunk ↔ Blob ↔ Vizinho)
+        </h1>
+        <div className="rounded-xl border border-amber-200 dark:border-[#26334D] bg-amber-50 dark:bg-[#121A2B] p-6 text-sm text-amber-950 dark:text-[#DCE4F0] space-y-3">
+          <p>
+            O Explorador opera diretamente sobre os dados reais do Postgres (`GET /api/engine/trace`).
+          </p>
+          <button
+            type="button"
+            onClick={onOpenGatewayConfig}
+            className="rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-2 text-xs font-medium text-white"
+          >
+            Conectar ao modo Live
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
-          Explorar grafo &amp; queries combinadas (LN · AST · Vetor · SQL)
-        </h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
-          Combine linguagem natural, AST estático/aproximado, busca vetorial e SQL meta-representativo com tráfego endereçado entre bancos.
-        </p>
+    <div className="space-y-4">
+      {/* Header & real search */}
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
+            Explorador de Linhagem e Vizinhança
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
+            Navegue de <strong>L0 Chunk → Blob (T2/T4-FILE) → Vizinho T4 (Blob) → L0 Chunk</strong> com camadas reais.
+          </p>
+        </div>
       </div>
 
-      {/* Multi-axis Central Lens */}
-      <CentralAxisBar
-        axisFilter={axisFilter}
-        onChangeAxisFilter={onChangeAxisFilter}
-        availableTypes={filters.types}
-        matchedEntityCount={filtered.length}
-        totalEntityCount={workspace.entities.length}
-        compact
-      />
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          void loadTrace(searchInput, { pushTrail: true, resetChunk: true });
+        }}
+        className="flex gap-2"
+      >
+        <div className="relative flex-1">
+          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" aria-hidden="true" />
+          <input
+            type="text"
+            value={searchInput}
+            onChange={(e) => setSearchInput(e.target.value)}
+            placeholder="fs_path, trecho de caminho ou blob_id (UUID)"
+            className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#121A2B] pl-9 pr-3 py-2 text-xs font-mono text-slate-900 dark:text-[#DCE4F0]"
+          />
+        </div>
+        <button
+          type="submit"
+          disabled={traceLoading}
+          className="rounded-lg bg-slate-900 dark:bg-blue-600 px-4 py-2 text-xs font-medium text-white hover:bg-slate-800 dark:hover:bg-blue-500 disabled:opacity-50"
+        >
+          {traceLoading ? 'Buscando...' : 'Rastrear'}
+        </button>
+      </form>
 
-      {/* Combined Query Workbench */}
-      <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-4 space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center gap-3">
-          <div className="relative flex-1">
-            <label htmlFor="explore-search-input" className="sr-only">
-              Busca em linguagem natural
-            </label>
-            <Search
-              className="w-4 h-4 text-slate-400 dark:text-[#93A4BE] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
-              aria-hidden="true"
-            />
-            <input
-              id="explore-search-input"
-              type="search"
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-              placeholder="Consulta LN (ex: idempotência, retry, webhook, quanta)..."
-              className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] pl-10 pr-4 py-2 text-sm text-slate-900 dark:text-[#DCE4F0] placeholder:text-slate-400 dark:placeholder:text-[#93A4BE]/70"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label htmlFor="filter-project" className="sr-only">
-              Projeto
-            </label>
-            <select
-              id="filter-project"
-              value={projectFilter}
-              onChange={(e) => setProjectFilter(e.target.value)}
-              className="rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-2 text-xs text-slate-900 dark:text-[#DCE4F0]"
-            >
-              <option value="all">Todos os projetos</option>
-              {filters.projects.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-
-            <button
-              type="button"
-              onClick={() => setHybridExpanded((v) => !v)}
-              aria-expanded={hybridExpanded}
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#172236] px-3 py-2 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] whitespace-nowrap"
-            >
-              <Code2 className="w-3.5 h-3.5 text-blue-700 dark:text-[#60A5FA]" aria-hidden="true" />
-              <span>{hybridExpanded ? 'Recolher bancada AST/SQL' : 'Abrir bancada AST/SQL'}</span>
-            </button>
-
-            {hasActiveFilters && (
+      {/* Navigation Breadcrumb */}
+      {trail.length > 0 && (
+        <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] px-3 py-2 text-[11px] font-mono">
+          <button
+            type="button"
+            onClick={handleGoBack}
+            disabled={trail.length < 2}
+            className="inline-flex items-center gap-1 rounded border border-slate-200 dark:border-[#26334D] px-2 py-0.5 text-slate-700 dark:text-[#DCE4F0] disabled:opacity-40 mr-1"
+          >
+            <ArrowLeft className="w-3 h-3" aria-hidden="true" />
+            <span>Voltar</span>
+          </button>
+          {trail.map((item, idx) => (
+            <span key={`${item.kind}-${item.fsPath}-${item.chunkId ?? idx}`} className="inline-flex items-center gap-1.5">
+              {idx > 0 && <span className="text-slate-400">→</span>}
               <button
                 type="button"
                 onClick={() => {
-                  setQuery('');
-                  setProjectFilter('all');
+                  if (item.kind === 'chunk' && trace?.summary?.fs_path === item.fsPath) {
+                    const found = l0Chunks.find((c) => c.id === item.chunkId) || null;
+                    setSelectedChunk(found);
+                  } else {
+                    void loadTrace(item.fsPath, { pushTrail: false, resetChunk: true });
+                  }
                 }}
-                className="inline-flex items-center gap-1 text-xs font-medium text-slate-700 dark:text-[#DCE4F0] underline"
+                className={`rounded px-1.5 py-0.5 ${
+                  idx === trail.length - 1
+                    ? 'bg-blue-50 dark:bg-[#172236] text-blue-700 dark:text-[#60A5FA] font-semibold'
+                    : 'text-slate-600 dark:text-[#93A4BE] hover:underline'
+                }`}
               >
-                <X className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Limpar</span>
+                {item.kind === 'chunk'
+                  ? `Chunk #${item.chunkIndex ?? '?'}`
+                  : baseName(item.fsPath)}
               </button>
-            )}
-          </div>
+            </span>
+          ))}
         </div>
+      )}
 
-        {/* Modality Toggle Strip + Metric Selector */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 dark:border-[#26334D] pt-3">
-          <div className="flex flex-wrap items-center gap-1.5 text-xs">
-            {(
-              [
-                ['naturalLanguage', 'LN'],
-                ['staticAst', 'AST Estático'],
-                ['approxAst', 'AST Aproximado'],
-                ['vectorSimilarity', 'Vetorial'],
-                ['metaSql', 'SQL Meta-Rep'],
-              ] as const
-            ).map(([key, label]) => {
-              const active = modalities[key];
+      {/* Main grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+        {/* Sidebar: recent blobs & failures */}
+        <aside className="lg:col-span-4 xl:col-span-3 rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-3 space-y-2">
+          <div className="text-xs font-semibold text-slate-700 dark:text-[#DCE4F0]">
+            Amostra da célula ({sidebarItems.length})
+          </div>
+          <input
+            type="text"
+            value={listFilter}
+            onChange={(e) => setListFilter(e.target.value)}
+            placeholder="Filtrar lista..."
+            className="w-full rounded border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2 py-1 text-xs font-mono text-slate-900 dark:text-[#DCE4F0]"
+          />
+          <div className="space-y-1 max-h-[62vh] overflow-y-auto">
+            {sidebarItems.map((it) => {
+              const active = trace?.summary?.fs_path === it.path;
               return (
                 <button
-                  key={key}
+                  key={it.path}
                   type="button"
-                  onClick={() => toggleModality(key)}
-                  aria-pressed={active}
-                  className={`rounded-md border px-2.5 py-1 font-medium transition-colors ${
+                  onClick={() => void loadTrace(it.path, { pushTrail: true, resetChunk: true })}
+                  className={`w-full text-left rounded-lg border px-2.5 py-2 text-[11px] font-mono break-all transition-colors ${
                     active
-                      ? 'border-blue-600 bg-blue-50 dark:bg-[#172236] text-blue-900 dark:text-[#60A5FA]'
-                      : 'border-slate-300 dark:border-[#26334D] text-slate-500 dark:text-[#93A4BE]'
+                      ? 'border-blue-500 bg-blue-50 dark:bg-[#172236] text-blue-900 dark:text-[#DCE4F0]'
+                      : 'border-slate-200 dark:border-[#26334D] bg-slate-50/50 dark:bg-[#0B111E] text-slate-700 dark:text-[#93A4BE] hover:border-blue-400'
                   }`}
                 >
-                  {label}
+                  <div className={it.failed ? 'text-rose-700 dark:text-rose-300' : ''}>
+                    {baseName(it.path)}
+                  </div>
+                  <div className="text-[10px] opacity-75 truncate">{it.path}</div>
+                  <span
+                    className={`inline-block mt-0.5 text-[10px] ${
+                      it.failed ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'
+                    }`}
+                  >
+                    {it.badge}
+                  </span>
                 </button>
               );
             })}
-          </div>
-
-          <div className="flex items-center gap-2 text-xs">
-            <label htmlFor="explore-vector-metric" className="text-slate-600 dark:text-[#93A4BE]">
-              Métrica vetorial:
-            </label>
-            <select
-              id="explore-vector-metric"
-              value={vectorMetric}
-              onChange={(e) => setVectorMetric(e.target.value as VectorMetricMode)}
-              className="rounded-md border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2 py-1 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
-            >
-              <option value="cosine">Cosine (R^n)</option>
-              <option value="hamiltonian">Estresse H_ust</option>
-              <option value="poincare">Raio Poincaré B^k</option>
-            </select>
-          </div>
-        </div>
-
-        {hybridExpanded && (
-          <div className="space-y-4 border-t border-slate-100 dark:border-[#26334D] pt-3">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="text-slate-500 dark:text-[#93A4BE]">Exemplos combinados:</span>
-              {HYBRID_PRESETS.map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => {
-                    setQuery(p.queryText);
-                    setCodeOrAstInput(p.codeOrAstInput);
-                    setMetaSqlInput(p.metaSqlInput);
-                  }}
-                  className="rounded border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2 py-1 font-mono text-[11px] text-slate-700 dark:text-[#DCE4F0] hover:bg-slate-100 dark:hover:bg-[#172236]"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <div>
-                <label
-                  htmlFor="explore-ast-input"
-                  className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1"
-                >
-                  AST Estático (JS/TS via Acorn ou SQL/Quanta) &amp; AST Aproximado
-                </label>
-                <textarea
-                  id="explore-ast-input"
-                  rows={3}
-                  value={codeOrAstInput}
-                  onChange={(e) => setCodeOrAstInput(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-2.5 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
-                />
-              </div>
-
-              <div>
-                <label
-                  htmlFor="explore-metasql-input"
-                  className="block text-xs font-medium text-slate-700 dark:text-[#DCE4F0] mb-1"
-                >
-                  SQL Meta-Representativo (estrutura relacional + corpo)
-                </label>
-                <textarea
-                  id="explore-metasql-input"
-                  rows={3}
-                  value={metaSqlInput}
-                  onChange={(e) => setMetaSqlInput(e.target.value)}
-                  className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-2.5 font-mono text-xs text-slate-900 dark:text-[#DCE4F0]"
-                />
-              </div>
-            </div>
-
-            {/* Extracted AST + Addressed Routing + DSL Suggestion */}
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-              <div className="lg:col-span-5 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-2">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-semibold text-slate-900 dark:text-[#DCE4F0]">
-                    AST extraído ({hybridExecution.extractedAst?.language || 'vazio'})
-                  </span>
-                  {hybridExecution.extractedAst && (
-                    <span className="font-mono text-[11px] text-emerald-700 dark:text-[#34D399]">
-                      depth={hybridExecution.extractedAst.treeDepth} · {hybridExecution.approxAstPattern}
-                    </span>
-                  )}
-                </div>
-                {hybridExecution.extractedAst ? (
-                  <div className="max-h-32 overflow-y-auto">
-                    <AstMiniTree node={hybridExecution.extractedAst.astTree} />
-                  </div>
-                ) : (
-                  <p className="text-xs text-slate-500 dark:text-[#93A4BE]">
-                    Informe um trecho JS/TS ou SQL para visualizar a árvore sintática.
-                  </p>
-                )}
-              </div>
-
-              <div className="lg:col-span-7 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-2.5">
-                <div className="flex items-center gap-1.5 text-xs font-semibold text-slate-900 dark:text-[#DCE4F0]">
-                  <GitFork className="w-3.5 h-3.5 text-blue-700 dark:text-[#60A5FA]" aria-hidden="true" />
-                  <span>Tráfego endereçado (Vetorial ↔ Bijeção ADR-027 ↔ SQL ↔ AST)</span>
-                </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                  {hybridExecution.addressedHops.map((hop) => (
-                    <div
-                      key={hop.stage}
-                      className="rounded border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] px-2.5 py-2 text-[11px]"
-                    >
-                      <div className="font-semibold text-slate-900 dark:text-[#DCE4F0]">
-                        {hop.stage}
-                      </div>
-                      <div className="font-mono text-blue-700 dark:text-[#60A5FA] truncate mt-0.5">
-                        {hop.addressedIds.join(', ') || '—'}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-
-            {hybridExecution.suggestedDsl && (
-              <div className="rounded-lg border border-emerald-500/40 bg-emerald-50/60 dark:bg-[#172236] px-3.5 py-2.5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[11px] font-semibold text-emerald-800 dark:text-[#34D399]">
-                    Meta-linguagem DSL sugerida ({dslConfig.dialect})
-                  </div>
-                  <code className="block font-mono text-xs text-slate-900 dark:text-[#DCE4F0] break-all mt-0.5">
-                    {hybridExecution.suggestedDsl}
-                  </code>
-                </div>
-                <button
-                  type="button"
-                  onClick={onOpenGatewayConfig}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#0B111E] px-2.5 py-1 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] whitespace-nowrap shrink-0"
-                >
-                  <Settings className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Configurar DSL</span>
-                </button>
-              </div>
+            {!workspaceLoading && sidebarItems.length === 0 && (
+              <div className="text-xs text-slate-500 p-2">Nenhum item na lista.</div>
             )}
           </div>
-        )}
-      </div>
+        </aside>
 
-      {/* Results & Detail Split */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-        <section
-          aria-label="Resultados da busca"
-          className="lg:col-span-5 rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] overflow-hidden"
-        >
-          <div className="border-b border-slate-200 dark:border-[#26334D] px-4 py-3 flex items-center justify-between text-xs font-semibold text-slate-700 dark:text-[#DCE4F0]">
-            <span>Entidades ranqueadas</span>
-            <span className="font-mono tabular-nums text-slate-500 dark:text-[#93A4BE]">
-              {filtered.length} resultado{filtered.length === 1 ? '' : 's'}
-            </span>
-          </div>
-          {loading && workspace.entities.length === 0 ? (
-            <div className="p-6 text-sm text-slate-500 dark:text-[#93A4BE]">
-              Carregando entidades...
+        {/* Inspector: Blob mode OR Chunk mode */}
+        <section className="lg:col-span-8 xl:col-span-9 space-y-4">
+          {traceError && (
+            <div className="rounded-xl border border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-4 text-xs font-mono text-rose-800 dark:text-rose-300">
+              {traceError}
             </div>
-          ) : filtered.length === 0 ? (
-            <div className="p-6 space-y-2 text-sm text-slate-600 dark:text-[#93A4BE]">
-              <p className="font-medium text-slate-900 dark:text-[#DCE4F0]">
-                Nenhuma entidade encontrada
-              </p>
-              <p className="text-xs">
-                Ajuste a lente multi-eixo ou os termos de consulta combinada.
-              </p>
-            </div>
-          ) : (
-            <ul className="divide-y divide-slate-100 dark:divide-[#26334D] max-h-[620px] overflow-y-auto">
-              {filtered.map((entity) => {
-                const isSelected = selectedEntity?.id === entity.id;
-                const scoreItem = resultMap.get(entity.id);
-                return (
-                  <li key={entity.id}>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setTrail([]);
-                        onSelectEntity(entity.id);
-                      }}
-                      aria-current={isSelected ? 'true' : undefined}
-                      className={`w-full text-left px-4 py-3.5 transition-colors ${
-                        isSelected
-                          ? 'bg-blue-50/80 dark:bg-[#172236]'
-                          : 'hover:bg-slate-50 dark:hover:bg-[#172236]'
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <span className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
-                          {entity.name}
-                        </span>
-                        <span className="text-xs font-mono text-blue-700 dark:text-[#60A5FA] tabular-nums shrink-0">
-                          {scoreItem ? `${(scoreItem.totalScore * 100).toFixed(0)}%` : `${entity.relations.length} rel.`}
-                        </span>
-                      </div>
-                      <div className="mt-0.5 text-xs font-mono text-slate-600 dark:text-[#93A4BE] truncate">
-                        {entity.path}
-                      </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-slate-500 dark:text-[#93A4BE]">
-                        <span>{scoreItem?.address.tier}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{entity.levelId}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{entity.project}</span>
-                        {scoreItem && scoreItem.matchedSignals.length > 0 && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="font-mono text-emerald-700 dark:text-[#34D399]">
-                              {scoreItem.matchedSignals.slice(0, 2).join(', ')}
-                            </span>
-                          </>
-                        )}
-                      </div>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
           )}
-        </section>
 
-        {/* Detail Inspector */}
-        <section
-          aria-label="Detalhe da entidade selecionada"
-          className="lg:col-span-7 rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B]"
-        >
-          {!selectedEntity ? (
-            <div className="p-8 text-center text-sm text-slate-600 dark:text-[#93A4BE]">
-              Selecione uma entidade na lista ao lado para inspecionar atributos, bijeção SQL↔Vetorial e vizinhos.
+          {!trace && !traceError && (
+            <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-8 text-sm text-slate-500 dark:text-[#93A4BE]">
+              {traceLoading
+                ? 'Carregando trace do Postgres...'
+                : 'Selecione um blob/falha na lista ao lado ou pesquise um fs_path acima.'}
             </div>
-          ) : (
-            <div className="p-6 space-y-6">
-              {trail.length > 0 && (
+          )}
+
+          {trace && trace.summary && selectedChunk && (
+            /* CHUNK VIEW */
+            <div className="rounded-xl border border-blue-300 dark:border-[#60A5FA]/50 bg-white dark:bg-[#121A2B] p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
                 <button
                   type="button"
-                  onClick={handleBack}
-                  className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-[#60A5FA] hover:underline rounded"
+                  onClick={handleBackToParentBlob}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-1.5 text-xs font-medium text-white"
                 >
-                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Voltar na trilha ({trail.length})</span>
+                  <ArrowUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Voltar ao Blob pai ({baseName(trace.summary.fs_path)})</span>
                 </button>
-              )}
+                <div className="flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={selectedChunkPos <= 0}
+                    onClick={() => openChunk(l0Chunks[selectedChunkPos - 1])}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-[#26334D] px-2.5 py-1 text-xs disabled:opacity-40"
+                  >
+                    <ChevronLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Chunk anterior</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={selectedChunkPos < 0 || selectedChunkPos >= l0Chunks.length - 1}
+                    onClick={() => openChunk(l0Chunks[selectedChunkPos + 1])}
+                    className="inline-flex items-center gap-1 rounded border border-slate-300 dark:border-[#26334D] px-2.5 py-1 text-xs disabled:opacity-40"
+                  >
+                    <span>Próximo chunk</span>
+                    <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
 
-              <div className="space-y-4 border-b border-slate-200 dark:border-[#26334D] pb-5">
-                <div className="min-w-0">
-                  <div className="text-xs text-slate-500 dark:text-[#93A4BE] flex flex-wrap items-center gap-1.5">
-                    <span>{selectedEntity.levelLabel}</span>
-                    <span aria-hidden="true">·</span>
-                    <span>{selectedEntity.project}</span>
-                    {selectedAddress && (
-                      <>
-                        <span aria-hidden="true">·</span>
-                        <span className="font-mono">{selectedAddress.tier}</span>
-                      </>
+              <div>
+                <div className="text-xs font-mono text-blue-700 dark:text-[#60A5FA]">
+                  L0 · Chunk #{selectedChunk.chunk_index ?? '?'} ({selectedChunkPos + 1}/{l0Chunks.length})
+                </div>
+                <h2 className="text-base font-bold font-mono text-slate-900 dark:text-[#DCE4F0] break-all">
+                  {trace.summary.fs_path}
+                </h2>
+              </div>
+
+              <div className="flex flex-wrap gap-2 text-[11px] font-mono">
+                <span className="rounded-full border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2.5 py-0.5">
+                  T2 id: {selectedChunk.id}
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 ${
+                    selectedChunk.has_embedding
+                      ? 'border-emerald-400/50 text-emerald-700 dark:text-emerald-300'
+                      : 'border-amber-400/50 text-amber-700 dark:text-amber-300'
+                  }`}
+                >
+                  T3: {selectedChunk.has_embedding ? 'embedded' : 'sem embedding'}
+                </span>
+                <span className="rounded-full border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2.5 py-0.5">
+                  {selectedChunk.content_bytes} bytes
+                </span>
+              </div>
+
+              <pre className="max-h-96 overflow-auto rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 text-xs font-mono text-slate-900 dark:text-[#DCE4F0] whitespace-pre-wrap break-words">
+                {selectedChunk.preview}
+              </pre>
+
+              {/* Quick jump to parent blob neighbors */}
+              {(outgoing.length > 0 || incoming.length > 0) && (
+                <div className="border-t border-slate-200 dark:border-[#26334D] pt-3 space-y-2">
+                  <div className="text-xs font-semibold text-slate-700 dark:text-[#DCE4F0]">
+                    Vizinhos T4 do Blob pai (saltar para outro Blob)
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {outgoing.slice(0, 6).map((e, i) =>
+                      e.target_fs_path ? (
+                        <button
+                          key={`co-${i}`}
+                          type="button"
+                          onClick={() =>
+                            void loadTrace(e.target_fs_path!, { pushTrail: true, resetChunk: true })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2.5 py-1 text-[11px] font-mono hover:border-blue-400"
+                        >
+                          <ArrowRight className="w-3 h-3 text-blue-500" aria-hidden="true" />
+                          <span>{baseName(e.target_fs_path)}</span>
+                          <span className="opacity-60">({e.criteria})</span>
+                        </button>
+                      ) : null,
+                    )}
+                    {incoming.slice(0, 6).map((e, i) =>
+                      e.source_fs_path ? (
+                        <button
+                          key={`ci-${i}`}
+                          type="button"
+                          onClick={() =>
+                            void loadTrace(e.source_fs_path!, { pushTrail: true, resetChunk: true })
+                          }
+                          className="inline-flex items-center gap-1 rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2.5 py-1 text-[11px] font-mono hover:border-blue-400"
+                        >
+                          <ArrowLeft className="w-3 h-3 text-emerald-500" aria-hidden="true" />
+                          <span>{baseName(e.source_fs_path)}</span>
+                          <span className="opacity-60">({e.criteria})</span>
+                        </button>
+                      ) : null,
                     )}
                   </div>
-                  <h2 className="mt-1.5 text-xl font-bold text-slate-900 dark:text-[#DCE4F0]">
-                    {selectedEntity.name}
-                  </h2>
-                  <div className="mt-1 text-xs font-mono text-slate-600 dark:text-[#93A4BE] break-all">
-                    {selectedEntity.path}
+                </div>
+              )}
+            </div>
+          )}
+
+          {trace && trace.summary && !selectedChunk && (
+            /* BLOB VIEW */
+            <div className="space-y-4">
+              <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+                      <span className="rounded border border-blue-400/50 bg-blue-50 dark:bg-[#172236] px-2 py-0.5 text-blue-700 dark:text-[#60A5FA]">
+                        stage: {trace.summary.stage}
+                      </span>
+                      <span className="rounded border border-slate-200 dark:border-[#26334D] px-2 py-0.5 text-slate-600 dark:text-[#93A4BE]">
+                        T6 v{trace.blob?.version ?? trace.summary.blob_version ?? '—'}
+                      </span>
+                      <span className="rounded border border-slate-200 dark:border-[#26334D] px-2 py-0.5 text-slate-600 dark:text-[#93A4BE]">
+                        {trace.blob?.project || 'nexus-platform'}
+                      </span>
+                      {trace.queue && (
+                        <span
+                          className={`rounded border px-2 py-0.5 ${
+                            trace.queue.status === 'failed'
+                              ? 'border-rose-400/60 text-rose-700 dark:text-rose-300'
+                              : 'border-emerald-400/50 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          T1 queue: {trace.queue.status} ({trace.queue.attempts})
+                        </span>
+                      )}
+                    </div>
+                    <h2 className="mt-1.5 text-base font-bold font-mono text-slate-900 dark:text-[#DCE4F0] break-all">
+                      {trace.summary.fs_path}
+                    </h2>
+                    {trace.blob && (
+                      <div className="mt-1 text-[11px] font-mono text-slate-500 dark:text-[#93A4BE] break-all">
+                        T2 blob_id: {trace.blob.id}
+                        {trace.blob.source_hash ? ` · hash: ${trace.blob.source_hash.slice(0, 12)}` : ''}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-wrap gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => onOpenInHistory(trace.summary!.fs_path)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-[#172236]"
+                    >
+                      <GitCompare className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Versões (T6)</span>
+                    </button>
+                    {syntheticPromptEntity && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenInPromptStudio(syntheticPromptEntity)}
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] px-2.5 py-1.5 text-xs font-medium hover:bg-slate-50 dark:hover:bg-[#172236]"
+                      >
+                        <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Prompt Studio</span>
+                      </button>
+                    )}
                   </div>
                 </div>
 
-                {selectedAddress && (
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-1 text-xs font-mono">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-700 dark:text-[#DCE4F0]">
-                      <span>SQL UUID: {selectedAddress.sqlUuid}</span>
-                      <span>PointID: {selectedAddress.vectorPointId}</span>
-                    </div>
-                    <div className="text-slate-600 dark:text-[#93A4BE] break-all">
-                      Meta-SQL: {selectedAddress.metaSqlSchema}
-                    </div>
+                {/* Multiple fuzzy match pills */}
+                {trace.matches && trace.matches.length > 1 && (
+                  <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-mono">
+                    <span className="text-slate-500">Correspondências:</span>
+                    {trace.matches.slice(0, 8).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => void loadTrace(m, { pushTrail: true, resetChunk: true })}
+                        className="rounded border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] px-2 py-0.5 hover:border-blue-400"
+                      >
+                        {m.split('/').slice(-2).join('/')}
+                      </button>
+                    ))}
                   </div>
                 )}
 
-                <div className="flex flex-wrap gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onOpenInAbstractions(selectedEntity.id)}
-                    className="rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] hover:bg-slate-50 dark:hover:bg-[#1E2C47] whitespace-nowrap"
-                  >
-                    Ver em Abstrações
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenInHistory(selectedEntity.id)}
-                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] hover:bg-slate-50 dark:hover:bg-[#1E2C47] whitespace-nowrap"
-                  >
-                    <History className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Histórico</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onOpenInPromptStudio(selectedEntity)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-medium text-white hover:bg-blue-800 whitespace-nowrap"
-                  >
-                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Usar no Prompt Studio</span>
-                  </button>
+                {trace.summary.last_error && (
+                  <div className="rounded-lg border border-rose-300 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/30 p-2.5 text-xs font-mono text-rose-800 dark:text-rose-300 whitespace-pre-wrap break-words">
+                    last_error: {trace.summary.last_error}
+                  </div>
+                )}
+
+                {/* Layer Tabs */}
+                <div className="flex flex-wrap gap-1.5 border-t border-slate-200 dark:border-[#26334D] pt-3">
+                  {(
+                    [
+                      ['l0', `L0 · Chunks (${trace.summary.l0_count})`],
+                      ['l1', `L1 · AST (${trace.summary.l1_count})`],
+                      ['l2', `L2 · Semântico (${trace.summary.l2_count})`],
+                      ['l3', `L3 · Reflections (${reflections.length})`],
+                      ['t4file', `T4 · File Node (${trace.summary.l4_count})`],
+                    ] as const
+                  ).map(([key, label]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => setLayerTab(key)}
+                      className={`inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs font-mono ${
+                        layerTab === key
+                          ? 'border-blue-500 bg-blue-50 dark:bg-[#172236] text-blue-800 dark:text-[#DCE4F0] font-semibold'
+                          : 'border-slate-200 dark:border-[#26334D] text-slate-600 dark:text-[#93A4BE] hover:border-blue-400'
+                      }`}
+                    >
+                      <Layers className="w-3 h-3" aria-hidden="true" />
+                      <span>{label}</span>
+                    </button>
+                  ))}
                 </div>
-              </div>
 
-              <div>
-                <h3 className="text-xs font-semibold text-slate-500 dark:text-[#93A4BE] mb-1.5">
-                  Resumo estrutural
-                </h3>
-                <p className="text-sm text-slate-800 dark:text-[#DCE4F0] leading-relaxed">
-                  {selectedEntity.summary}
-                </p>
-              </div>
-
-              <div>
-                <h3 className="text-xs font-semibold text-slate-500 dark:text-[#93A4BE] mb-2">
-                  Atributos observados
-                </h3>
-                <div className="overflow-x-auto rounded-lg border border-slate-200 dark:border-[#26334D]">
-                  <table className="w-full text-left text-xs">
-                    <tbody className="divide-y divide-slate-100 dark:divide-[#26334D]">
-                      {Object.entries(selectedEntity.attributes).map(([key, val]) => (
-                        <tr key={key}>
-                          <th
-                            scope="row"
-                            className="bg-slate-50 dark:bg-[#0B111E] px-3.5 py-2 font-mono font-medium text-slate-700 dark:text-[#93A4BE] w-44"
-                          >
-                            {key}
-                          </th>
-                          <td className="px-3.5 py-2 font-mono text-slate-900 dark:text-[#DCE4F0] tabular-nums">
-                            {String(val)}
-                          </td>
-                        </tr>
-                      ))}
-                      <tr>
-                        <th
-                          scope="row"
-                          className="bg-slate-50 dark:bg-[#0B111E] px-3.5 py-2 font-mono font-medium text-slate-700 dark:text-[#93A4BE] w-44"
-                        >
-                          atualizado_em
-                        </th>
-                        <td className="px-3.5 py-2 font-mono text-slate-900 dark:text-[#DCE4F0] tabular-nums">
-                          {formatShortDate(selectedEntity.updatedAt)}
-                        </td>
-                      </tr>
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <h3 className="text-xs font-semibold text-slate-500 dark:text-[#93A4BE]">
-                  Vizinhos e relacionamentos navegáveis
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26334D] p-3.5 space-y-2.5">
-                    <div className="text-xs font-semibold text-slate-800 dark:text-[#DCE4F0] flex items-center gap-1.5">
-                      <ArrowUp className="w-3.5 h-3.5 text-blue-700 dark:text-[#60A5FA]" aria-hidden="true" />
-                      <span>Eixo vertical (níveis acima / abaixo)</span>
-                    </div>
-                    {verticalNeighbors.parents.length === 0 &&
-                    verticalNeighbors.children.length === 0 ? (
-                      <p className="text-xs text-slate-500 dark:text-[#93A4BE]">
-                        Nenhuma relação vertical direta registrada.
-                      </p>
+                {/* Active Layer Content */}
+                <div className="space-y-2">
+                  {layerTab === 'l0' &&
+                    (l0Chunks.length === 0 ? (
+                      <div className="text-xs text-slate-500">Sem chunks L0 para este blob.</div>
                     ) : (
-                      <ul className="space-y-1.5">
-                        {verticalNeighbors.parents.map((parent) => (
-                          <li key={parent.id}>
-                            <button
-                              type="button"
-                              onClick={() => handleJumpToNeighbor(parent.id)}
-                              className="w-full text-left rounded-md border border-slate-200 dark:border-[#26334D] px-2.5 py-2 hover:bg-slate-50 dark:hover:bg-[#172236] transition-colors"
-                            >
-                              <div className="flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-[#60A5FA]">
-                                <ArrowUp className="w-3 h-3 shrink-0" aria-hidden="true" />
-                                <span className="truncate">{parent.name}</span>
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-[#93A4BE] mt-0.5 truncate">
-                                Subir para {parent.levelId} · {parent.path}
-                              </div>
-                            </button>
-                          </li>
+                      <div className="space-y-2 max-h-96 overflow-y-auto pr-1">
+                        {l0Chunks.map((c) => (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() => openChunk(c)}
+                            className="w-full text-left rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 hover:border-blue-500 transition-colors"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] font-mono text-slate-500 dark:text-[#93A4BE] mb-1">
+                              <span>
+                                L0 · Chunk #{c.chunk_index ?? '?'} · {c.content_bytes} B ·{' '}
+                                {c.has_embedding ? 'T3 embedded' : 'sem embedding'}
+                              </span>
+                              <span className="text-blue-700 dark:text-[#60A5FA]">
+                                Abrir chunk →
+                              </span>
+                            </div>
+                            <pre className="text-[11px] font-mono text-slate-800 dark:text-[#DCE4F0] whitespace-pre-wrap break-words max-h-24 overflow-hidden">
+                              {c.preview}
+                            </pre>
+                          </button>
                         ))}
-                        {verticalNeighbors.children.map((child) => (
-                          <li key={child.id}>
-                            <button
-                              type="button"
-                              onClick={() => handleJumpToNeighbor(child.id)}
-                              className="w-full text-left rounded-md border border-slate-200 dark:border-[#26334D] px-2.5 py-2 hover:bg-slate-50 dark:hover:bg-[#172236] transition-colors"
-                            >
-                              <div className="flex items-center gap-1.5 text-xs font-medium text-slate-900 dark:text-[#DCE4F0]">
-                                <ArrowDown className="w-3 h-3 text-slate-600 dark:text-[#93A4BE] shrink-0" aria-hidden="true" />
-                                <span className="truncate">{child.name}</span>
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-[#93A4BE] mt-0.5 truncate">
-                                Descer para {child.levelId} · {child.path}
-                              </div>
-                            </button>
-                          </li>
+                      </div>
+                    ))}
+
+                  {layerTab === 'l1' &&
+                    (l1Items.length === 0 ? (
+                      <div className="text-xs text-slate-500">Sem extração L1 (AST).</div>
+                    ) : (
+                      l1Items.map((it) => (
+                        <div
+                          key={it.id}
+                          className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-1"
+                        >
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-[#93A4BE]">
+                            model={it.model_used || 'ast-grep'} ·{' '}
+                            {it.has_embedding ? 'T3 embedded' : 'sem embedding'}
+                          </div>
+                          <pre className="max-h-96 overflow-auto text-[11px] font-mono whitespace-pre-wrap break-words">
+                            {it.content}
+                          </pre>
+                        </div>
+                      ))
+                    ))}
+
+                  {layerTab === 'l2' &&
+                    (l2Items.length === 0 ? (
+                      <div className="text-xs text-slate-500">Sem síntese semântica L2.</div>
+                    ) : (
+                      l2Items.map((it) => (
+                        <div
+                          key={it.id}
+                          className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-1"
+                        >
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-[#93A4BE]">
+                            model={it.model_used || '—'} ·{' '}
+                            {it.has_embedding ? 'T3 embedded' : 'sem embedding'}
+                          </div>
+                          <pre className="max-h-96 overflow-auto text-[11px] font-mono whitespace-pre-wrap break-words">
+                            {it.content}
+                          </pre>
+                        </div>
+                      ))
+                    ))}
+
+                  {layerTab === 'l3' &&
+                    (reflections.length === 0 ? (
+                      <div className="text-xs text-slate-500">Sem reflections L3 associadas.</div>
+                    ) : (
+                      reflections.map((r) => (
+                        <div
+                          key={r.id}
+                          className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 space-y-1"
+                        >
+                          <div className="text-[11px] font-mono text-slate-500 dark:text-[#93A4BE]">
+                            {r.insight_type || 'reflection'} · model={r.model_used || '—'}
+                          </div>
+                          <div className="text-xs text-slate-800 dark:text-[#DCE4F0] whitespace-pre-wrap">
+                            {r.insight}
+                          </div>
+                        </div>
+                      ))
+                    ))}
+
+                  {layerTab === 't4file' && (
+                    <div className="space-y-2">
+                      <p className="text-[11px] text-slate-500 dark:text-[#93A4BE]">
+                        Posição <code>level=4</code> no grafo <strong>T4</strong> representa o nó de arquivo físico (File Node), distinto de abstração cognitiva L4.
+                      </p>
+                      <pre className="max-h-80 overflow-auto rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 text-[11px] font-mono whitespace-pre-wrap break-words">
+                        {JSON.stringify(
+                          { blob: trace.blob, queue: trace.queue, t4_file_nodes: l4Items },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* T4 1-hop Neighborhood */}
+              <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-4 space-y-3">
+                <h3 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
+                  Vizinhança T4 (agent_links · 1-hop)
+                </h3>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-mono text-slate-500 dark:text-[#93A4BE]">
+                      Saída / Outgoing ({outgoing.length})
+                    </div>
+                    {outgoing.length === 0 ? (
+                      <div className="text-xs text-slate-400">Nenhuma aresta de saída.</div>
+                    ) : (
+                      <div className="space-y-1.5 max-h-72 overflow-y-auto">
+                        {outgoing.map((edge, idx) => (
+                          <button
+                            key={`out-${idx}`}
+                            type="button"
+                            disabled={!edge.target_fs_path}
+                            onClick={() =>
+                              edge.target_fs_path &&
+                              void loadTrace(edge.target_fs_path, {
+                                pushTrail: true,
+                                resetChunk: true,
+                              })
+                            }
+                            className="w-full text-left rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-2 hover:border-blue-400 disabled:opacity-50"
+                          >
+                            <div className="font-mono text-[11px] text-slate-900 dark:text-[#DCE4F0] break-all">
+                              → {edge.target_fs_path || '(nó sem fs_path)'}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500 dark:text-[#93A4BE]">
+                              {edge.criteria} · w={edge.base_weight ?? '—'}
+                              {edge.ast_validated ? ' · ast_ok' : ''}
+                            </div>
+                          </button>
                         ))}
-                      </ul>
+                      </div>
                     )}
                   </div>
 
-                  <div className="rounded-lg border border-slate-200 dark:border-[#26334D] p-3.5 space-y-2.5">
-                    <div className="text-xs font-semibold text-slate-800 dark:text-[#DCE4F0] flex items-center gap-1.5">
-                      <ArrowLeftRight className="w-3.5 h-3.5 text-emerald-700 dark:text-[#34D399]" aria-hidden="true" />
-                      <span>Eixo horizontal (relacionados laterais)</span>
+                  <div className="space-y-1.5">
+                    <div className="text-xs font-mono text-slate-500 dark:text-[#93A4BE]">
+                      Entrada / Incoming ({incoming.length})
                     </div>
-                    {horizontalNeighbors.length === 0 ? (
-                      <p className="text-xs text-slate-500 dark:text-[#93A4BE]">
-                        Nenhuma relação lateral direta registrada.
-                      </p>
+                    {incoming.length === 0 ? (
+                      <div className="text-xs text-slate-400">Nenhuma aresta de entrada.</div>
                     ) : (
-                      <ul className="space-y-1.5">
-                        {horizontalNeighbors.map(({ entity: relEnt, relationType }) => (
-                          <li key={`${relEnt.id}-${relationType}`}>
-                            <button
-                              type="button"
-                              onClick={() => handleJumpToNeighbor(relEnt.id)}
-                              className="w-full text-left rounded-md border border-slate-200 dark:border-[#26334D] px-2.5 py-2 hover:bg-slate-50 dark:hover:bg-[#172236] transition-colors"
-                            >
-                              <div className="text-xs font-medium text-slate-900 dark:text-[#DCE4F0] truncate">
-                                {relEnt.name}
-                              </div>
-                              <div className="text-xs text-slate-500 dark:text-[#93A4BE] mt-0.5 truncate">
-                                <span className="font-mono">{relationType}</span> · {relEnt.levelId}
-                              </div>
-                            </button>
-                          </li>
+                      <div className="space-y-1.5 max-h-72 overflow-y-auto">
+                        {incoming.map((edge, idx) => (
+                          <button
+                            key={`in-${idx}`}
+                            type="button"
+                            disabled={!edge.source_fs_path}
+                            onClick={() =>
+                              edge.source_fs_path &&
+                              void loadTrace(edge.source_fs_path, {
+                                pushTrail: true,
+                                resetChunk: true,
+                              })
+                            }
+                            className="w-full text-left rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-2 hover:border-blue-400 disabled:opacity-50"
+                          >
+                            <div className="font-mono text-[11px] text-slate-900 dark:text-[#DCE4F0] break-all">
+                              ← {edge.source_fs_path || '(nó sem fs_path)'}
+                            </div>
+                            <div className="text-[10px] font-mono text-slate-500 dark:text-[#93A4BE]">
+                              {edge.criteria} · w={edge.base_weight ?? '—'}
+                            </div>
+                          </button>
                         ))}
-                      </ul>
+                      </div>
                     )}
                   </div>
                 </div>
