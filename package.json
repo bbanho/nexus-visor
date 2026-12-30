@@ -10,7 +10,7 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/utils/nexusDiff.test.ts src/utils/nexusFilter.test.ts src/services/nexusClient.test.ts src/utils/causalEngine.test.ts src/utils/nvisorState.test.ts src/utils/hybridQueryEngine.test.ts src/utils/gitCausalGraph.test.ts"
+    "test": "tsx --test src/utils/nexusDiff.test.ts src/utils/nexusFilter.test.ts src/services/nexusClient.test.ts src/utils/causalEngine.test.ts src/utils/nvisorState.test.ts src/utils/hybridQueryEngine.test.ts src/utils/gitCausalGraph.test.ts src/utils/visorTransforms.test.ts"
   },
   "dependencies": {
     "@duckdb/duckdb-wasm": "^1.33.1-dev57.0",

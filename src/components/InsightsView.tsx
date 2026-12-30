@@ -1,150 +1,152 @@
-import { ArrowRight, Eye, Lightbulb } from 'lucide-react';
-import type {
-  CapturedErrorEvent,
-  ChunkStatus,
-  GitCommitNode,
-  NexusChunk,
-  NvisorDepthMode,
-  SavedAnalyticalDoc,
-  WorkspaceSnapshot,
-} from '../types/nexus';
+import { useMemo, useState } from 'react';
+import { ArrowRight, Lightbulb, RefreshCw } from 'lucide-react';
+import type { McpToolDefinition, WorkspaceSnapshot } from '../types/nexus';
 import { formatShortDate } from '../utils/formatters';
-import { DuckDbSnapshotLab } from './visuals/DuckDbSnapshotLab';
-import { TopologyInstruments } from './visuals/TopologyInstruments';
 
 interface InsightsViewProps {
   workspace: WorkspaceSnapshot;
-  depth: NvisorDepthMode;
-  chunks: NexusChunk[];
-  chunkStatuses: Record<string, ChunkStatus>;
-  commits: GitCommitNode[];
-  capturedErrors: CapturedErrorEvent[];
-  savedDocs: SavedAnalyticalDoc[];
-  oauthAuthenticated: boolean;
-  onSaveAnalyticalDoc: (doc: SavedAnalyticalDoc) => Promise<void>;
-  onOpenEntity: (entityId: string) => void;
+  onOpenPathInExplore: (fsPath: string) => void;
+  onExecuteTool: (
+    tool: McpToolDefinition,
+    args: Record<string, unknown>,
+  ) => Promise<{ ok: boolean; output: unknown; errorMessage?: string; latencyMs: number }>;
 }
 
 export function InsightsView({
   workspace,
-  depth,
-  chunks,
-  chunkStatuses,
-  commits,
-  capturedErrors,
-  savedDocs,
-  oauthAuthenticated,
-  onSaveAnalyticalDoc,
-  onOpenEntity,
+  onOpenPathInExplore,
+  onExecuteTool,
 }: InsightsViewProps) {
-  const entityMap = new Map(workspace.entities.map((e) => [e.id, e]));
+  const [filterText, setFilterText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [mcpRaw, setMcpRaw] = useState<unknown>(null);
+  const [mcpError, setMcpError] = useState<string | null>(null);
+
+  const reflectionsTool = workspace.tools.find((t) => t.name === 'nexus_reflections') || null;
+
+  const filteredInsights = useMemo(() => {
+    const q = filterText.trim().toLowerCase();
+    if (!q) return workspace.insights;
+    return workspace.insights.filter(
+      (ins) =>
+        ins.title.toLowerCase().includes(q) ||
+        ins.modelInterpretation.toLowerCase().includes(q) ||
+        ins.contextScope.toLowerCase().includes(q),
+    );
+  }, [workspace.insights, filterText]);
+
+  const handleLoadReflections = async () => {
+    if (!reflectionsTool) return;
+    setBusy(true);
+    setMcpError(null);
+    try {
+      const res = await onExecuteTool(reflectionsTool, { limit: 25 });
+      if (!res.ok) {
+        setMcpError(res.errorMessage || 'Erro ao chamar nexus_reflections.');
+        setMcpRaw(null);
+        return;
+      }
+      setMcpRaw(res.output);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
-          Insights, DuckDB &amp; fronteiras epistêmicas
-        </h1>
-        <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
-          Sincronize snapshots no DuckDB-Wasm, compare hipóteses A/B e separe evidências observadas de interpretações.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-[#DCE4F0]">
+            Insights e Reflections (L3)
+          </h1>
+          <p className="mt-1 text-sm text-slate-600 dark:text-[#93A4BE]">
+            Sínteses reais registradas em <code>public.reflections</code> e consulta direta via <code>nexus_reflections</code>.
+          </p>
+        </div>
+
+        <button
+          type="button"
+          disabled={!reflectionsTool || busy}
+          onClick={() => void handleLoadReflections()}
+          className="inline-flex items-center gap-1.5 rounded-lg bg-slate-900 dark:bg-blue-600 px-3 py-2 text-xs font-medium text-white disabled:opacity-50 shrink-0"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 ${busy ? 'animate-spin' : ''}`} aria-hidden="true" />
+          <span>{busy ? 'Carregando...' : 'Carregar Reflections (nexus_reflections)'}</span>
+        </button>
       </div>
 
-      <DuckDbSnapshotLab
-        chunks={chunks}
-        chunkStatuses={chunkStatuses}
-        entities={workspace.entities}
-        commits={commits}
-        capturedErrors={capturedErrors}
-        savedDocs={savedDocs}
-        oauthAuthenticated={oauthAuthenticated}
-        onSaveAnalyticalDoc={onSaveAnalyticalDoc}
+      <input
+        type="text"
+        value={filterText}
+        onChange={(e) => setFilterText(e.target.value)}
+        placeholder="Filtrar reflections por texto, título ou fs_path..."
+        className="w-full rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#121A2B] px-3 py-2 text-xs font-mono text-slate-900 dark:text-[#DCE4F0]"
       />
 
-      {depth !== 'simple' && <TopologyInstruments />}
-
-      {workspace.insights.length === 0 ? (
-        <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-8 text-sm text-slate-600 dark:text-[#93A4BE]">
-          Nenhum insight disponível no momento. No modo Gateway Real, vincule a tool de insights no adaptador MCP para consultar reflexões reais do NEXUS.
-        </div>
-      ) : (
-        <div className="space-y-5">
-          {workspace.insights.map((insight) => (
-            <article
-              key={insight.id}
-              className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-6 space-y-5"
-            >
-              <header className="space-y-1 border-b border-slate-100 dark:border-[#26334D] pb-4">
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 dark:text-[#93A4BE]">
-                  <span className="font-mono text-slate-700 dark:text-[#DCE4F0]">{insight.originTool}</span>
-                  <span aria-hidden="true">·</span>
-                  <span>{insight.contextScope}</span>
-                  <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">
-                    {formatShortDate(insight.timestamp)}
-                  </span>
-                </div>
-                <h2 className="text-lg font-semibold text-slate-900 dark:text-[#DCE4F0]">
-                  {insight.title}
-                </h2>
-              </header>
-
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-                <section className="rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50/70 dark:bg-[#0B111E] p-4 space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-slate-900 dark:text-[#DCE4F0]">
-                    <Eye className="w-4 h-4 text-slate-700 dark:text-[#93A4BE]" aria-hidden="true" />
-                    <span>Evidências observadas diretamente</span>
-                  </div>
-                  <ul className="space-y-2 text-xs text-slate-700 dark:text-[#DCE4F0] list-disc pl-4">
-                    {insight.observedEvidence.map((item, idx) => (
-                      <li key={idx} className="leading-relaxed">
-                        {item}
-                      </li>
-                    ))}
-                  </ul>
-                </section>
-
-                <section className="rounded-lg border border-blue-200 dark:border-[#60A5FA]/40 bg-blue-50/40 dark:bg-[#172236] p-4 space-y-2.5">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-blue-900 dark:text-[#60A5FA]">
-                    <Lightbulb className="w-4 h-4 text-blue-700 dark:text-[#60A5FA]" aria-hidden="true" />
-                    <span>Interpretação gerada por modelo</span>
-                  </div>
-                  <p className="text-xs text-slate-800 dark:text-[#DCE4F0] leading-relaxed">
-                    {insight.modelInterpretation}
-                  </p>
-                  {insight.confidenceNote && (
-                    <p className="text-xs text-slate-600 dark:text-[#93A4BE] pt-1 border-t border-blue-100 dark:border-[#26334D]">
-                      {insight.confidenceNote}
-                    </p>
-                  )}
-                </section>
-              </div>
-
-              <footer className="pt-1">
-                <div className="text-xs font-medium text-slate-500 dark:text-[#93A4BE] mb-2">
-                  Entidades relacionadas ({insight.relatedEntityIds.length})
-                </div>
-                <div className="flex flex-wrap gap-2">
-                  {insight.relatedEntityIds.map((id) => {
-                    const ent = entityMap.get(id);
-                    return (
-                      <button
-                        key={id}
-                        type="button"
-                        onClick={() => onOpenEntity(id)}
-                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 dark:border-[#26334D] bg-white dark:bg-[#172236] px-3 py-1.5 text-xs font-medium text-slate-800 dark:text-[#DCE4F0] hover:bg-slate-50 dark:hover:bg-[#1E2C47]"
-                      >
-                        <span>{ent ? ent.name : id}</span>
-                        <ArrowRight className="w-3 h-3 text-slate-500 dark:text-[#93A4BE]" aria-hidden="true" />
-                      </button>
-                    );
-                  })}
-                </div>
-              </footer>
-            </article>
-          ))}
+      {mcpError && (
+        <div className="rounded-lg border border-rose-300 bg-rose-50 dark:bg-rose-950/30 p-3 text-xs font-mono text-rose-800 dark:text-rose-300">
+          {mcpError}
         </div>
       )}
+
+      {mcpRaw !== null && (
+        <section className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-4 space-y-2">
+          <h2 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
+            Retorno direto de nexus_reflections (limit=25)
+          </h2>
+          <pre className="max-h-72 overflow-auto rounded-lg border border-slate-200 dark:border-[#26334D] bg-slate-50 dark:bg-[#0B111E] p-3 text-[11px] font-mono whitespace-pre-wrap break-words">
+            {typeof mcpRaw === 'string' ? mcpRaw : JSON.stringify(mcpRaw, null, 2)}
+          </pre>
+        </section>
+      )}
+
+      <section className="space-y-3">
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
+          Reflections coletadas nos traces da amostra ({filteredInsights.length})
+        </h2>
+
+        {filteredInsights.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-6 text-xs text-slate-500">
+            Nenhuma reflection encontrada para o filtro atual.
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 gap-3">
+            {filteredInsights.map((ins) => (
+              <article
+                key={ins.id}
+                className="rounded-xl border border-slate-200 dark:border-[#26334D] bg-white dark:bg-[#121A2B] p-4 space-y-2"
+              >
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Lightbulb className="w-4 h-4 text-amber-500 shrink-0" aria-hidden="true" />
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-[#DCE4F0]">
+                      {ins.title}
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-mono text-slate-500 dark:text-[#93A4BE]">
+                    {ins.originTool} · {formatShortDate(ins.timestamp)}
+                  </span>
+                </div>
+
+                <p className="text-xs text-slate-700 dark:text-[#DCE4F0] whitespace-pre-wrap">
+                  {ins.modelInterpretation}
+                </p>
+
+                {ins.contextScope && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenPathInExplore(ins.contextScope)}
+                    className="inline-flex items-center gap-1 text-xs font-mono text-blue-700 dark:text-[#60A5FA] hover:underline break-all"
+                  >
+                    <span>{ins.contextScope}</span>
+                    <ArrowRight className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                  </button>
+                )}
+              </article>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }
