@@ -27,6 +27,8 @@ export interface ToolBindings {
 export interface GatewayStatusInfo {
   configured: boolean;
   gatewayUrl: string;
+  engineUrl?: string;
+  engineReachable?: boolean;
   transport: McpTransport;
   hasServerSecret: boolean;
   authHeaderName: string;
@@ -470,6 +472,366 @@ export interface PromptStudioRecord {
   citations?: GroundingCitation[];
 }
 
+export interface EngineLevelRow {
+  level: number;
+  total: number;
+  embedded: number;
+}
+
+export interface EngineFailedQueueItem {
+  fs_path: string;
+  attempts: number;
+  last_error?: string | null;
+  updated_at?: string | null;
+}
+
+export interface EngineRecentBlobItem {
+  id: string;
+  fs_path: string;
+  project?: string | null;
+  version?: number;
+  ast_parsed?: boolean;
+  last_ingested_at?: string | null;
+}
+
+export interface EngineOverviewData {
+  ok?: boolean;
+  health?: { engine?: string; postgres?: string; ollama?: string };
+  flags?: { keep_models_resident?: boolean; embedding_cache_enabled?: boolean };
+  vram_models?: Array<{ name: string; size_vram: number; expires_at?: string | null }>;
+  queue?: {
+    counts?: Record<string, number>;
+    failed?: EngineFailedQueueItem[];
+  };
+  levels?: EngineLevelRow[];
+  embedding_cache?: {
+    total?: number;
+    by_model?: Array<{ model?: string; dim?: number; task_type?: string; count?: number }>;
+  };
+  recent_blobs?: EngineRecentBlobItem[];
+}
+
+export interface EngineTraceChunkL0 {
+  id: string;
+  chunk_index?: number | null;
+  has_embedding: boolean;
+  content_bytes: number;
+  preview: string;
+}
+
+export interface EngineTraceContentLayer {
+  id: string;
+  has_embedding: boolean;
+  model_used?: string | null;
+  content: string;
+}
+
+export interface EngineTraceL4Item {
+  id: string;
+  metadata: Record<string, unknown>;
+}
+
+export interface EngineTraceEdgeOut {
+  target_fs_path?: string | null;
+  criteria: string;
+  rationale?: string | null;
+  base_weight?: number | null;
+  ast_validated?: boolean | null;
+}
+
+export interface EngineTraceEdgeIn {
+  source_fs_path?: string | null;
+  criteria: string;
+  rationale?: string | null;
+  base_weight?: number | null;
+}
+
+export interface EngineTraceReflection {
+  id: number;
+  insight_type?: string | null;
+  insight: string;
+  model_used?: string | null;
+  created_at?: string | null;
+}
+
+export interface EngineTraceData {
+  ok: boolean;
+  error?: string;
+  query?: { path?: string | null; blob_id?: string | null };
+  depth?: 'simple' | 'layers' | 'topology';
+  matches?: string[];
+  summary?: {
+    fs_path: string;
+    stage: string;
+    queue_status?: string | null;
+    queue_attempts?: number | null;
+    last_error?: string | null;
+    blob_version?: number | null;
+    l0_count: number;
+    l1_count: number;
+    l2_count: number;
+    l4_count: number;
+    embedded_count: number;
+    edges_out: number;
+    edges_in: number;
+    reflections_count: number;
+  };
+  queue?: {
+    fs_path: string;
+    status: string;
+    attempts: number;
+    last_error?: string | null;
+    updated_at?: string | null;
+  } | null;
+  blob?: {
+    id: string;
+    fs_path: string;
+    project?: string | null;
+    version: number;
+    is_current: boolean;
+    ast_parsed: boolean;
+    source_hash?: string | null;
+    content_hash?: string | null;
+    prev_blob_id?: string | null;
+    last_ingested_at?: string | null;
+  } | null;
+  layers?: {
+    l0: EngineTraceChunkL0[];
+    l1: EngineTraceContentLayer[];
+    l2: EngineTraceContentLayer[];
+    l4: EngineTraceL4Item[];
+  };
+  topology?: {
+    outgoing: EngineTraceEdgeOut[];
+    incoming: EngineTraceEdgeIn[];
+    reflections: EngineTraceReflection[];
+  };
+}
+
+export interface EngineBoardCard {
+  fs_path: string;
+  project?: string | null;
+  blob_id?: string | null;
+  version?: number | null;
+  stage: 'queued' | 'l0_raw' | 'l1_ast' | 'l2_semantic' | 'complete' | 'failed';
+  queue_status?: string | null;
+  attempts: number;
+  last_error?: string | null;
+  l0_count: number;
+  l1_count: number;
+  l2_count: number;
+  l4_count: number;
+  reflections_count: number;
+  updated_at?: string | null;
+}
+
+export interface EngineBoardColumn {
+  id: 'queued' | 'l0_raw' | 'l1_ast' | 'l2_semantic' | 'complete' | 'failed';
+  label: string;
+  total: number;
+  cards: EngineBoardCard[];
+}
+
+export interface EngineFailureGroup {
+  signature: string;
+  count: number;
+  max_attempts: number;
+  latest_at?: string | null;
+  sample_paths: string[];
+}
+
+export interface EngineGroupedEvent {
+  key: string;
+  stage: string;
+  project: string;
+  signature: string;
+  count: number;
+  latest_at?: string | null;
+  sample_paths: string[];
+}
+
+export interface EngineBoardData {
+  ok: boolean;
+  error?: string;
+  generated_at?: string;
+  project_filter?: string | null;
+  projects?: string[];
+  columns: EngineBoardColumn[];
+  failure_groups: EngineFailureGroup[];
+  grouped_events: EngineGroupedEvent[];
+}
+
+export type TimelineLayerKey = 'l0' | 'l1' | 'l2' | 'l3' | 't4_file';
+
+export interface EngineTimelineVersion {
+  version: number;
+  blob_id: string;
+  project?: string | null;
+  is_current: boolean;
+  ast_parsed: boolean;
+  source_hash?: string | null;
+  content_hash?: string | null;
+  prev_blob_id?: string | null;
+  last_ingested_at?: string | null;
+  layers: {
+    l0: {
+      count: number;
+      embedded: number;
+      total_bytes: number;
+      preview: string;
+      chunks: EngineTraceChunkL0[];
+    };
+    l1: {
+      count: number;
+      embedded: number;
+      model_used?: string | null;
+      content: string;
+    };
+    l2: {
+      count: number;
+      embedded: number;
+      model_used?: string | null;
+      content: string;
+    };
+    l3: {
+      count: number;
+      items: EngineTraceReflection[];
+    };
+    t4_file: {
+      count: number;
+      metadata: Record<string, unknown>[];
+      edges_out: EngineTraceEdgeOut[];
+      edges_in: EngineTraceEdgeIn[];
+    };
+  };
+}
+
+export interface EngineTimelineData {
+  ok: boolean;
+  error?: string;
+  fs_path?: string;
+  matches?: string[];
+  version_count?: number;
+  versions: EngineTimelineVersion[];
+}
+
+export interface ContextComposeRequest {
+  query: string;
+  top_k?: number;
+  subgraph_depth?: number;
+  exact_node?: string;
+  collection?: string;
+  ext?: string[];
+  context_radius?: number;
+  max_chunks_per_path?: number;
+}
+
+export interface EngineQueryResultItem {
+  abs_id: string;
+  blob_id: string;
+  fs_path: string;
+  chunk_index: number;
+  version: number;
+  content: string;
+  score: number;
+  provenance?: string[] | null;
+}
+
+export interface EngineContextPack {
+  fs_path: string;
+  blob_id: string;
+  version: number;
+  content_date?: string | null;
+  center_abs_id: string;
+  center_chunk_index: number;
+  center_score: number;
+  start_chunk_index: number;
+  end_chunk_index: number;
+  chunks: EngineQueryResultItem[];
+}
+
+export interface EngineSubgraphNode {
+  id: string;
+  fs_path: string;
+  chunk_index: number;
+  level: number;
+  depth: number;
+  score: number;
+}
+
+export interface EngineSubgraphEdge {
+  source: string;
+  target: string;
+  criteria: string;
+  energy: number;
+  depth: number;
+}
+
+export interface EngineSubgraphResponse {
+  seeds: string[];
+  depth: number;
+  min_energy: number;
+  allowed_relations: string[];
+  node_count: number;
+  edge_count: number;
+  nodes: EngineSubgraphNode[];
+  edges: EngineSubgraphEdge[];
+}
+
+export interface ContextComposeResponse {
+  ok: boolean;
+  error?: string;
+  mode?: string;
+  query?: string;
+  top_k?: number;
+  duration_ms?: number;
+  requested_subgraph_depth?: number;
+  results?: EngineQueryResultItem[];
+  packs?: EngineContextPack[];
+  metrics?: {
+    edge_flow: number;
+    region_density: number;
+    query_drift: number;
+  } | null;
+  trace?: {
+    seed_count: number;
+    returned_seed_count: number;
+    pack_count: number;
+    dropped_seed_count: number;
+    unique_paths_in_seeds: number;
+    unique_paths_in_packs: number;
+  } | null;
+  subgraph?: EngineSubgraphResponse | null;
+}
+
+export type ContextBlockOrigin = 't3_direct' | 't4_hop_1' | 't4_hop_2' | 't4_hop_n';
+
+export interface ContextBlockItem {
+  id: string;
+  fsPath: string;
+  blobId?: string;
+  absId?: string;
+  version?: number;
+  origin: ContextBlockOrigin;
+  originLabel: string;
+  hopDepth: number;
+  score: number;
+  chunkRange?: string;
+  edgeCriteria?: string[];
+  edgeEnergy?: number;
+  l0Excerpt: string;
+  chunkCount: number;
+}
+
+export interface ContextCompositionRun {
+  id: string;
+  label: string;
+  createdAt: string;
+  request: ContextComposeRequest;
+  response: ContextComposeResponse;
+  blocks: ContextBlockItem[];
+}
+
 export interface WorkspaceSnapshot {
   mode: DataSourceMode;
   connectionState: ConnectionState;
@@ -482,4 +844,5 @@ export interface WorkspaceSnapshot {
   events: NexusEvent[];
   snapshots: NexusVersionSnapshot[];
   insights: NexusInsight[];
+  engineOverview?: EngineOverviewData;
 }

@@ -7,7 +7,13 @@ import {
   DEMO_TOOLS,
 } from '../data/demoNexusData';
 import type {
+  ContextComposeRequest,
+  ContextComposeResponse,
   DataSourceMode,
+  EngineBoardData,
+  EngineOverviewData,
+  EngineTimelineData,
+  EngineTraceData,
   GatewayStatusInfo,
   McpToolDefinition,
   NexusAbstractionLevel,
@@ -265,6 +271,92 @@ function parseToolPayload(rpcResult: unknown): unknown {
   return rpcResult;
 }
 
+export async function fetchEngineWorkspace(
+  signal?: AbortSignal,
+): Promise<{
+  ok: boolean;
+  levels: NexusAbstractionLevel[];
+  entities: NexusEntity[];
+  events: NexusEvent[];
+  insights: NexusInsight[];
+  snapshots: NexusVersionSnapshot[];
+  engineOverview?: EngineOverviewData;
+  error?: string;
+}> {
+  const response = await fetch('/api/engine/workspace', { signal });
+  const data = await response.json();
+  if (!response.ok || !data.ok) {
+    throw new Error(data.error || `Falha ao consultar /api/engine/workspace (${response.status}).`);
+  }
+  return data;
+}
+
+export async function fetchEngineTrace(
+  params: { path?: string; blobId?: string; depth?: 'simple' | 'layers' | 'topology' },
+  signal?: AbortSignal,
+): Promise<EngineTraceData> {
+  const qs = new URLSearchParams();
+  if (params.path) qs.set('path', params.path);
+  if (params.blobId) qs.set('blob_id', params.blobId);
+  qs.set('depth', params.depth || 'topology');
+  const response = await fetch(`/api/engine/trace?${qs.toString()}`, { signal });
+  const data = (await response.json()) as EngineTraceData;
+  if (!response.ok && response.status !== 404) {
+    throw new Error(data.error || `Falha ao consultar /api/engine/trace (${response.status}).`);
+  }
+  return data;
+}
+
+export async function fetchEngineBoard(
+  params?: { limit?: number; project?: string },
+  signal?: AbortSignal,
+): Promise<EngineBoardData> {
+  const qs = new URLSearchParams();
+  if (params?.limit) qs.set('limit', String(params.limit));
+  if (params?.project && params.project !== 'all') qs.set('project', params.project);
+  const queryStr = qs.toString();
+  const response = await fetch(`/api/engine/board${queryStr ? `?${queryStr}` : ''}`, { signal });
+  const data = (await response.json()) as EngineBoardData;
+  if (!response.ok || !data.ok) {
+    throw new Error(data.error || `Falha ao consultar /api/engine/board (${response.status}).`);
+  }
+  return data;
+}
+
+export async function fetchEngineTimeline(
+  fsPath: string,
+  signal?: AbortSignal,
+): Promise<EngineTimelineData> {
+  const response = await fetch(
+    `/api/engine/timeline?path=${encodeURIComponent(fsPath)}`,
+    { signal },
+  );
+  const data = (await response.json()) as EngineTimelineData;
+  if (!response.ok && response.status !== 404) {
+    throw new Error(data.error || `Falha ao consultar /api/engine/timeline (${response.status}).`);
+  }
+  return data;
+}
+
+export async function composeEngineContext(
+  request: ContextComposeRequest,
+  signal?: AbortSignal,
+): Promise<ContextComposeResponse> {
+  const response = await fetch('/api/engine/context-compose', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    signal,
+  });
+  const data = (await response.json()) as ContextComposeResponse;
+  if (!response.ok || !data.ok) {
+    throw new Error(
+      data.error || `Falha ao compor contexto em /api/engine/context-compose (${response.status}).`,
+    );
+  }
+  return data;
+}
+
 export async function loadLiveWorkspaceSnapshot(
   status: GatewayStatusInfo,
   signal?: AbortSignal,
@@ -276,7 +368,7 @@ export async function loadLiveWorkspaceSnapshot(
       connectionState: 'unconfigured',
       lastUpdatedAt: now,
       lastError:
-        'Nenhum endpoint real de gateway-MCP configurado. Informe a URL do gateway no painel de adaptação ou defina MCP_GATEWAY_URL no servidor.',
+        'Nenhum endpoint real de gateway-MCP ou nexus-engine configurado. Informe a URL no painel de adaptação ou defina MCP_GATEWAY_URL / NEXUS_ENGINE_URL no servidor.',
       transportNotice:
         'Modo Gateway Real selecionado, porém sem URL configurada. Nenhum dado mock foi injetado.',
       tools: [],
@@ -288,22 +380,78 @@ export async function loadLiveWorkspaceSnapshot(
     };
   }
 
-  const initRes = await callMcpRpc(
-    'initialize',
-    {
-      protocolVersion: '2025-03-26',
-      capabilities: {},
-      clientInfo: { name: 'nexus-explorer-web', version: '1.0.0' },
-    },
-    signal,
-  );
+  const mcpTask = (async (): Promise<{
+    ok: boolean;
+    error: string | null;
+    tools: McpToolDefinition[];
+    latencyMs?: number;
+  }> => {
+    if (!status.gatewayUrl) {
+      return { ok: false, error: null, tools: [] };
+    }
+    const initRes = await callMcpRpc(
+      'initialize',
+      {
+        protocolVersion: '2025-03-26',
+        capabilities: {},
+        clientInfo: { name: 'nexus-explorer-web', version: '1.0.0' },
+      },
+      signal,
+    );
+    if (!initRes.ok) {
+      return {
+        ok: false,
+        error: initRes.message || 'Falha ao inicializar sessão com o gateway-MCP.',
+        tools: [],
+        latencyMs: initRes.latencyMs,
+      };
+    }
+    const toolsRes = await callMcpRpc('tools/list', {}, signal);
+    return {
+      ok: true,
+      error: null,
+      tools: toolsRes.ok ? extractMcpTools(toolsRes.rpcResponse?.result) : [],
+      latencyMs: toolsRes.latencyMs ?? initRes.latencyMs,
+    };
+  })();
 
-  if (!initRes.ok) {
+  const engineTask = (async (): Promise<{
+    ok: boolean;
+    error: string | null;
+    data: Awaited<ReturnType<typeof fetchEngineWorkspace>> | null;
+  }> => {
+    if (!status.engineUrl && status.engineReachable === false) {
+      return { ok: false, error: null, data: null };
+    }
+    try {
+      const data = await fetchEngineWorkspace(signal);
+      return { ok: true, error: null, data };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : 'Falha ao consultar nexus-engine.',
+        data: null,
+      };
+    }
+  })();
+
+  const [mcpOutcome, engineOutcome] = await Promise.all([mcpTask, engineTask]);
+  const mcpOk = mcpOutcome.ok;
+  const mcpError = mcpOutcome.error;
+  const discoveredTools = mcpOutcome.tools;
+  const mcpLatencyMs = mcpOutcome.latencyMs;
+  const engineOk = engineOutcome.ok;
+  const engineError = engineOutcome.error;
+  const engineData = engineOutcome.data;
+
+  if (!mcpOk && !engineOk) {
+    const combinedError = [mcpError, engineError].filter(Boolean).join(' | ') ||
+      'Célula real inacessível.';
     return {
       mode: 'live',
-      connectionState: initRes.errorCode === 'DISCONNECTED' ? 'disconnected' : 'error',
+      connectionState: 'error',
       lastUpdatedAt: now,
-      lastError: initRes.message || 'Falha ao inicializar sessão com o gateway-MCP.',
+      lastError: combinedError,
       transportNotice: `Falha na conexão real (${status.transport}). Nenhum dado simulado foi exibido no lugar.`,
       tools: [],
       entities: [],
@@ -313,10 +461,10 @@ export async function loadLiveWorkspaceSnapshot(
           id: `evt-err-${Date.now()}`,
           timestamp: now,
           type: 'connection',
-          title: 'Falha ao inicializar gateway-MCP',
+          title: 'Falha ao conectar à célula real',
           status: 'error',
-          summary: initRes.message || 'Erro de conexão',
-          durationMs: initRes.latencyMs,
+          summary: combinedError,
+          durationMs: mcpLatencyMs,
         },
       ],
       snapshots: [],
@@ -324,25 +472,32 @@ export async function loadLiveWorkspaceSnapshot(
     };
   }
 
-  const toolsRes = await callMcpRpc('tools/list', {}, signal);
-  const discoveredTools = toolsRes.ok ? extractMcpTools(toolsRes.rpcResponse?.result) : [];
-
-  const liveEvents: NexusEvent[] = [
-    {
+  const liveEvents: NexusEvent[] = engineData?.events ? [...engineData.events] : [];
+  if (mcpOk) {
+    liveEvents.unshift({
       id: `evt-init-${Date.now()}`,
       timestamp: now,
       type: 'connection',
       title: 'Handshake MCP concluído',
       status: 'success',
       summary: `${discoveredTools.length} tool(s) descoberta(s) via tools/list.`,
-      durationMs: toolsRes.latencyMs ?? initRes.latencyMs,
-    },
-  ];
+      durationMs: mcpLatencyMs,
+    });
+  } else if (status.gatewayUrl && mcpError) {
+    liveEvents.unshift({
+      id: `evt-mcp-warn-${Date.now()}`,
+      timestamp: now,
+      type: 'connection',
+      title: 'MCP indisponível (seguindo com nexus-engine)',
+      status: 'warning',
+      summary: mcpError,
+    });
+  }
 
-  let entities: NexusEntity[] = [];
-  let levels: NexusAbstractionLevel[] = [];
-  let insights: NexusInsight[] = [];
-  let snapshots: NexusVersionSnapshot[] = [];
+  let entities: NexusEntity[] = engineData?.entities ? [...engineData.entities] : [];
+  let levels: NexusAbstractionLevel[] = engineData?.levels ? [...engineData.levels] : [];
+  let insights: NexusInsight[] = engineData?.insights ? [...engineData.insights] : [];
+  let snapshots: NexusVersionSnapshot[] = engineData?.snapshots ? [...engineData.snapshots] : [];
 
   if (status.toolBindings.search) {
     const searchRes = await callMcpRpc(
@@ -424,14 +579,18 @@ export async function loadLiveWorkspaceSnapshot(
   }
 
   const pollingSec = Math.round(status.pollingIntervalMs / 1000);
+  const activeSources = [
+    engineOk ? `nexus-engine (${status.engineUrl || 'http://127.0.0.1:8000'})` : null,
+    mcpOk ? `nexus-mcp (${status.gatewayUrl || status.transport})` : null,
+  ].filter(Boolean);
   return {
     mode: 'live',
     connectionState: 'connected',
     lastUpdatedAt: new Date().toISOString(),
     lastError: null,
     transportNotice:
-      status.transport === 'sse'
-        ? 'Conectado via SSE com fallback sob demanda.'
+      activeSources.length > 0
+        ? `Conectado à célula real: ${activeSources.join(' + ')}. Atualização sob demanda ou polling moderado (${pollingSec}s).`
         : `Conectado via ${status.transport}. Atualização sob demanda ou polling moderado (${pollingSec}s).`,
     tools: discoveredTools,
     entities,
@@ -439,6 +598,7 @@ export async function loadLiveWorkspaceSnapshot(
     events: liveEvents,
     snapshots,
     insights,
+    engineOverview: engineData?.engineOverview,
   };
 }
 
