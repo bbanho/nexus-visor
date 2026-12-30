@@ -1,6 +1,0 @@
-{
-  "name": "nvisor (nexus-visor)",
-  "description": "Visor topológico e causal do ecossistema NEXUS: acompanhamento em tempo real, progressão T1–T4, diagramas interativos, marcação de chunks e linha do tempo de intervenção mínima.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}

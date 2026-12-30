@@ -302,6 +302,9 @@ export function PipelineBoardView({
           {board.columns.map((col) => {
             const active = stageFilter === col.id;
             const style = STAGE_STYLE[col.id];
+            const completeTotal = board.columns.find((c) => c.id === 'complete')?.total ?? 0;
+            const showPromotedHint =
+              col.id === 'l2_semantic' && col.total === 0 && completeTotal > 0;
             return (
               <button
                 key={col.id}
@@ -328,7 +331,9 @@ export function PipelineBoardView({
                   {col.total.toLocaleString('pt-BR')}
                 </div>
                 <div className="text-[10px] font-mono text-slate-500 dark:text-[#93A4BE]">
-                  {col.cards.length} cartão(ões) visível(is)
+                  {showPromotedHint
+                    ? `0 aguardando L3 · ${completeTotal.toLocaleString('pt-BR')} em Completo (L2+L3)`
+                    : `${col.cards.length} cartão(ões) visível(is)`}
                 </div>
               </button>
             );
@@ -347,6 +352,7 @@ export function PipelineBoardView({
         <section aria-label="Quadro Kanban do Pipeline" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {visibleColumns.map((col) => {
             const style = STAGE_STYLE[col.id];
+            const completeTotal = board.columns.find((c) => c.id === 'complete')?.total ?? 0;
             return (
               <div
                 key={col.id}
@@ -368,8 +374,10 @@ export function PipelineBoardView({
 
                 <div className="p-2.5 space-y-2 overflow-y-auto flex-1">
                   {col.cards.length === 0 ? (
-                    <div className="py-8 text-center text-xs text-slate-500 dark:text-[#93A4BE]">
-                      Nenhum item recente nesta coluna.
+                    <div className="py-8 px-3 text-center text-xs text-slate-500 dark:text-[#93A4BE]">
+                      {col.id === 'l2_semantic' && completeTotal > 0
+                        ? `Nenhum item aguardando L3 — ${completeTotal.toLocaleString('pt-BR')} blobs com L2 já foram promovidos para Completo (L2+L3).`
+                        : 'Nenhum item recente nesta coluna.'}
                     </div>
                   ) : (
                     col.cards.map((card) => (
